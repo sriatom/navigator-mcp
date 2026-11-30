@@ -4,6 +4,10 @@ One page: install NAVIGATOR on a Linux host, set it up, then connect your agent 
 copied as it is. Lines that start with `#` are notes. In a hurry? The
 [quick install](#quick-install-one-command) does it in one command.
 
+!!! tip "See it first"
+    Seven short demo videos (5 to 7 minutes each) show NAVIGATOR at work in Slack, from a change a person
+    approves to an offline audit on a local model: [the NAVIGATOR playlist on YouTube](https://www.youtube.com/playlist?list=PLPICflWwJfxk).
+
 ## Quick install: one command
 
 On the Linux host that reaches your devices, as your own user (no sudo). Pick what you connect:

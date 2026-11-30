@@ -20,9 +20,10 @@ credentials and your devices. It reads with care, and it changes nothing until a
 [Get started](INTEGRATION.md){ .md-button .md-button--primary }
 [How it works](INTRODUCTION.md){ .md-button }
 [Try a lab](LABS.md){ .md-button }
+[Watch the demos](https://www.youtube.com/playlist?list=PLPICflWwJfxk){ .md-button }
 </div>
 
-<p class="nv-pip">One command: <code>curl -fsSL https://navigator.atomidea.com/install.sh | bash</code> · or <code>pip install navigator-mcp</code> · <a href="https://pypi.org/project/navigator-mcp/">PyPI</a> · <a href="https://github.com/sriatom/navigator-mcp">GitHub</a></p>
+<p class="nv-pip">One command: <code>curl -fsSL https://navigator.atomidea.com/install.sh | bash</code> · or <code>pip install navigator-mcp</code> · <a href="https://pypi.org/project/navigator-mcp/">PyPI</a> · <a href="https://github.com/sriatom/navigator-mcp">GitHub</a> Â· <a href="https://www.youtube.com/playlist?list=PLPICflWwJfxk">Demo videos</a></p>
 
 <p class="nv-works">Works with <b>Hermes</b> · <b>NetClaw</b> · <b>OpenClaw</b> · <b>Claude Code</b> · <b>Cursor</b> · any MCP client</p>
 

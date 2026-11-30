@@ -11,6 +11,8 @@ or your own agent): the agent gets one server, NAVIGATOR, that is its front door
 devices. Inside it run three layers, and NAVIGATOR checks every call (project, mode, inventory, allowlist) before
 it reaches the layer below.
 
+**Watch it first:** seven short narrated demos (5 to 7 minutes each) in the [NAVIGATOR playlist on YouTube](https://www.youtube.com/playlist?list=PLPICflWwJfxk).
+
 | Layer | Component | Package | Status |
 |---|---|---|---|
 | 3 | **NAVIGATOR: engineer and front door** (projects, CLOUD / LOCAL, 9 roles incl. SHIP_ENGINEER, QC, lessons, scrambler, research, troubleshooting) | `navigator_engineer` | **built (P7a, P7b, P7d)**, host setup in `navigator-setup` |
