@@ -72,7 +72,7 @@
     <text x="484" y="610">commit, verify, roll back</text>
     <text x="484" y="638">Scheduled changes, change pages</text>
   </g>
-  <text x="484" y="700" font-size="13.5" fill="#0F7C7C" font-style="italic">No AI model inside. No approve tool.</text>
+  <text x="484" y="700" font-size="13.5" fill="#0F7C7C" font-style="italic">No AI model inside. Only a person approves.</text>
 
   <line x1="432" y1="660" x2="460" y2="660" stroke="#1F5FAD" stroke-width="2.5" marker-end="url(#ab)"/>
 

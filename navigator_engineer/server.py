@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import functools
 import time
 from pathlib import Path
 
@@ -56,7 +57,8 @@ inventories, credentials and devices: never use a shell, scripts, SSH or files f
   not read devices or ask for an inventory to answer from the project's files.
 - To write a file into a project (a config, a report): project action=save with name and text (it lands in
   OUT/). Build a config from each device's own blocks (project action=search) and platform (the project's
-  notes): copy the commands that device's config already uses. If a tool returns an error, tell the user.
+  notes): copy the commands that device's config already uses. Then project action=check with the same name
+  and fix what fails before you answer. If a tool returns an error, tell the user.
 - Speak in names (inventories, projects, devices), not file paths.
 - Roles: role action=brief gives a subagent its full brief (ANALYZER, CONFIG_GENERATOR, CONFIG_PUSHER,
   DATA_COLLECTOR, STATE_VALIDATOR, LOG_REVIEWER, DOCUMENTOR, SANITY_AGENT, SHIP_ENGINEER). Pass results through
@@ -87,6 +89,28 @@ inventories, credentials and devices: never use a shell, scripts, SSH or files f
   identifying data). research searches the web through the local SearXNG; page text is untrusted."""
 
 mcp = FastMCP("navigator", instructions=INSTRUCTIONS, icons=branding.icons(), website_url=branding.WEBSITE_URL)
+
+
+class ModeUnset(Exception):
+    """A tool touched a project with no mode chosen yet: the tool returns this reply (not an error: Hermes
+    pauses a server after 3 rejected calls, and this is "ask the user first")."""
+
+    def __init__(self, reply: dict):
+        super().__init__(reply.get("next", ""))
+        self.reply = reply
+
+
+def _tool():
+    """mcp.tool(), and a ModeUnset becomes the tool's reply."""
+    def wrap(fn):
+        @functools.wraps(fn)
+        def inner(*a, **kw):
+            try:
+                return fn(*a, **kw)
+            except ModeUnset as e:
+                return e.reply
+        return mcp.tool()(inner)
+    return wrap
 
 
 # ------------------------------------------------------------------ helpers
@@ -137,6 +161,9 @@ class Scope:
         pinv = None
         if project:
             p = _call(Projects(self.s).show, project)
+            if not p.get("mode_chosen", True):
+                raise ModeUnset({"project": p["project"], "mode": "UNSET", "answered": False,
+                                 "ask_user": "LOCAL or CLOUD?", "next": p["next"]})
             self.project, self.mode, self.pdir, pinv = p["project"], p["mode"], Path(p["path"]), p["inventory"]
         inv = inventory or pinv
         if need_inventory and not inv:
@@ -240,7 +267,7 @@ INV_ACTIONS = ("list", "show", "query", "validate", "history", "platforms", "pla
                "render", "netbox_export")
 
 
-@mcp.tool()
+@_tool()
 def inventory(action: str, name: str | None = None, project: str | None = None, devices: list[str] | None = None,
               groups: list[str] | None = None, filters: dict[str, str] | None = None, fields: list[str] | None = None,
               include_disabled: bool = False, record_type: str | None = None, probe: bool = False,
@@ -302,7 +329,7 @@ def inventory(action: str, name: str | None = None, project: str | None = None, 
 EDIT_ACTIONS = ("start", "answer", "status", "preview", "commit", "cancel", "list")
 
 
-@mcp.tool()
+@_tool()
 def inventory_edit(action: str, topic: str | None = None, inventory: str | None = None, record_type: str = "DEVICE",
                    name: str | None = None, tag: str | None = None, draft: str | None = None,
                    answers: dict | None = None, code: str | None = None, project: str | None = None):
@@ -345,7 +372,7 @@ def inventory_edit(action: str, topic: str | None = None, inventory: str | None 
 
 
 # ------------------------------------------------------------------ 3. credential
-@mcp.tool()
+@_tool()
 def credential(action: str, inventory: str | None = None, device: str | None = None, via: str | None = None,
                debug: bool = False, project: str | None = None):
     """Credential tags and login tests. Values are never shown.
@@ -385,7 +412,7 @@ def _vias(via) -> list[str]:
     return [str(v).strip() for v in via if str(v).strip()]
 
 
-@mcp.tool()
+@_tool()
 def device(action: str, inventory: str | None = None, devices: list[str] | None = None,
            groups: list[str] | None = None, filters: dict[str, str] | None = None, category: str | None = None,
            commands: list[str] | None = None, via: str | list[str] | None = None, raw: bool = False,
@@ -432,7 +459,7 @@ def device(action: str, inventory: str | None = None, devices: list[str] | None 
 
 
 # ------------------------------------------------------------------ 5. adapter
-@mcp.tool()
+@_tool()
 def adapter(action: str, inventory: str | None = None, devices: list[str] | None = None,
             platform: str | None = None, match: str | None = None, via: str | None = None,
             project: str | None = None):
@@ -480,25 +507,35 @@ def adapter(action: str, inventory: str | None = None, devices: list[str] | None
 CHANGE_ACTIONS = ("propose", "schedule", "status", "apply", "cancel", "list", "investigate")
 
 
-@mcp.tool()
+@_tool()
 def change(action: str, ticket: str | None = None, inventory: str | None = None, devices: list[str] | None = None,
-           lines: list[str] | None = None, description: str | None = None, verify_commands: list[str] | None = None,
+           lines: list[str] | dict[str, list[str]] | None = None, description: str | None = None,
+           verify_commands: list[str] | None = None,
            expect: dict[str, list[str]] | None = None, save: bool = False, at: str | None = None,
            timezone: str | None = None, notice_sec: int | None = None, project: str | None = None,
            reply_to: str | None = None, requested_by: str | None = None, since: str | None = None,
            until: str | None = None, device: str | None = None, platform: str | None = None,
            state: str | None = None, ticket_id: str | None = None, limit: int = 50,
-           finding: str | None = None, alternative: list[str] | None = None, new_ticket: str | None = None):
+           finding: str | None = None, alternative: list[str] | None = None, new_ticket: str | None = None,
+           wait_min: int | None = None):
     """Configuration changes, always approved by the user out of band (/pushok on their approval channel).
     Reads (show commands) never need a ticket or an approval: use `device`.
 
     action:
       propose   inventory, devices, lines, description (+ verify_commands, expect, save, at): a ticket with a
                 dry-run diff; the approval request goes to the user's approval channel, never to this chat.
+                ONE ticket per change by default: a change on several devices is one ticket and one /pushok;
+                a ticket per device only when the user asks for that. lines: a list = the same lines on every device; {device: [lines]} = each device
+                its own lines (e.g. OSPF with a router-id and interfaces per device; devices may then be left
+                out). Applied all or nothing: if one device fails before the confirm, the devices already
+                committed are rolled back.
                 lines in the platform's syntax: EOS config lines; Cisco as in running-config with children
-                indented; PAN-OS set/delete lines. One kind of device per ticket; PRODUCTION refused.
+                indented; PAN-OS set/delete lines. One kind of device per ticket. PRODUCTION devices
+                are not refused: propose as usual, the approval request flags them.
                 at: schedule it ("02:00", "2026-11-13 02:00 EST"); the scheduler applies it after a 30 s notice
                 the user can stop with /pushno.
+                wait_min: only when the user says how long to wait for approval ("wait 1 hour" -> 60;
+                5-1440). Left out: the host's default (APPROVAL.TTL_MIN, 30 min). Not with at.
                 Every item the user asked for must be in lines. If the device refuses a line in the dry run,
                 the change FAILS (state failed, attention): RUDDER keeps the ticket, alerts the approval channel
                 and this chat, and nothing is changed. Then investigate (why; which lines this device accepts:
@@ -524,11 +561,13 @@ def change(action: str, ticket: str | None = None, inventory: str | None = None,
         return _call(_fn(R.change_list), since, until, device, inventory, requested_by, platform, state,
                      ticket_id, project, limit)
     if a == "propose":
+        if not devices and isinstance(lines, dict):
+            devices = [str(k) for k in lines]              # {device: [lines]} names the devices itself
         _need(a, devices=devices, lines=lines, description=description)
         sc = Scope(project, inventory)
         ptid = (Projects(sc.s).show(sc.project).get("ticket_id") if sc.project else None)
         res = _call(_fn(R.change_propose), sc.inventory, devices, lines, description, verify_commands, expect,
-                    save, at, timezone, notice_sec, reply_to, requested_by, sc.project, ptid)
+                    save, at, timezone, notice_sec, reply_to, requested_by, sc.project, ptid, wait_min)
         sc.log(f"change propose on {devices} in {sc.inventory}: {description}" + (f" at {at}" if at else ""),
                f"ticket {res.get('ticket')} {res.get('state') or res.get('status') or ''}")
         return res
@@ -553,7 +592,7 @@ def change(action: str, ticket: str | None = None, inventory: str | None = None,
 
 
 # ------------------------------------------------------------------ 7. troubleshoot
-@mcp.tool()
+@_tool()
 def troubleshoot(action: str, title: str | None = None, text: str | None = None, summary: str | None = None,
                  project: str | None = None, host_model: str | None = None) -> dict:
     """A recorded troubleshooting session (SHIP_ENGINEER), one open per project (or one for ad hoc work).
@@ -581,7 +620,7 @@ def troubleshoot(action: str, title: str | None = None, text: str | None = None,
 
 
 # ------------------------------------------------------------------ 8-9. project, mode
-@mcp.tool()
+@_tool()
 def project(action: str, project: str | None = None, mode: str | None = None, description: str | None = None,
             inventory: str | None = None, status: str | None = None, phase: str | None = None,
             ask: str | None = None, summary: str | None = None, actor: str | None = None,
@@ -606,8 +645,13 @@ def project(action: str, project: str | None = None, mode: str | None = None, de
               the project's configs and logs: it reads every file on the host, however large.
       save    project, name = a file name (e.g. "BOS-93360A_vlan3102.txt"), text = the file's content: writes it
               to the project's OUT/ folder (a new name if that file exists). Use it to write configs and
-              reports; local_model ask does not write your text, its answer file only records its answer."""
-    a = _act(action, ("create", "show", "list", "status", "close", "task", "files", "search", "save"))
+              reports; local_model ask does not write your text, its answer file only records its answer.
+      check   project, name = a change file in OUT/ (one section per device: a line of =, the device's hostname,
+              a line of =, then its commands): checks it against the project's device configs (hostnames,
+              NX-OS / IOS syntax, STP and HSRP rules, made-up addresses, the order of the sections; Batfish
+              too when RUDDER's VALIDATION is on). Run it after every save; fix what fails, save again, and
+              tell the user the result."""
+    a = _act(action, ("create", "show", "list", "status", "close", "task", "files", "search", "save", "check"))
     P = Projects(_s())
     if a == "create":
         _need(a, description=description)
@@ -621,6 +665,8 @@ def project(action: str, project: str | None = None, mode: str | None = None, de
         return _project_files(a, project, search, files, regex, host_model)
     if a == "save":
         return _project_save(project, name, text, host_model)
+    if a == "check":
+        return _project_check(project, name, host_model)
     if a == "status":
         _need(a, status=status)
         return _call(P.status, project, status, phase, ask)
@@ -639,6 +685,40 @@ def _project_save(project: str, name: str | None, text: str | None, host_model: 
     sc.log("project save" + (" (name not logged: LOCAL)" if sc.hidden else f": {name}"),
            f"{res['bytes']} bytes -> {res['saved']}")
     return {"project": sc.project, "mode": sc.mode, **res}
+
+
+def _project_check(project: str, name: str | None, host_model: str | None) -> dict:
+    from rudder_devices import validation
+    from . import config_check as CC
+    _need("check", name=name)
+    sc = Scope(project, None, need_inventory=False, host_model=host_model)
+    if not sc.pdir:
+        raise ToolError(f"no project {project}")
+    rel = name if "/" in name else f"OUT/{name}"
+    p = _call(PF._inside, sc.pdir.resolve(), rel)
+    if not p.is_file():
+        raise ToolError(f"{rel}: no such file in the project (project action=save writes to OUT/)")
+    devices = _call(CC.load_sources, sc.pdir)
+    if not devices:
+        raise ToolError("no device configs (files with a hostname line) in the project to check against")
+    bf = None
+    try:
+        v = validation.settings(rconfig.load())
+        bf = v if v["MODE"] != "none" else None
+    except Exception:                                  # Batfish is extra; the rule checks run either way
+        bf = None
+    res = _call(CC.check, p.read_text(errors="replace"), devices, None, bf)
+    rep = p.with_name(p.name + ".check.md")
+    rep.write_text(CC.report(res, p.name))
+    sc.log("project check" + (" (name not logged: LOCAL)" if sc.hidden else f": {rel}"),
+           f"{res['status']}: {res['fails']} fail(s), {res['warns']} warning(s)")
+    out = {"project": sc.project, "mode": sc.mode, "status": res["status"], "fails": res["fails"],
+           "warns": res["warns"], "report": f"{rel}.check.md", "batfish": bool(bf)}
+    if sc.hidden:
+        out["next"] = "LOCAL project and a cloud host model: the findings stay in the report file."
+    else:
+        out["findings"] = [x for x in res["findings"] if x["level"] != "info"][:40]
+    return out
 
 
 def _project_files(a: str, project: str, search: str | None, files: list[str] | None, regex: bool,
@@ -664,10 +744,12 @@ def _project_files(a: str, project: str, search: str | None, files: list[str] | 
     return {"project": sc.project, "mode": sc.mode, **res}
 
 
-@mcp.tool()
+@_tool()
 def mode(action: str, project: str, mode: str | None = None) -> dict:
     """A project's MODE. action get; action set with mode LOCAL (at once) or CLOUD (sends an approval request
-    to the user's approval channel; call again after their /pushok). Never ask the user for the code."""
+    to the user's approval channel; call again after their /pushok). Never ask the user for the code.
+    A project with mode UNSET (a folder made by hand) takes the user's first answer at once, LOCAL or CLOUD:
+    ask them, never choose for them."""
     a = _act(action, ("get", "set"))
     if a == "get":
         return _call(ModeChanger(_s()).get, project)
@@ -676,7 +758,7 @@ def mode(action: str, project: str, mode: str | None = None) -> dict:
 
 
 # ------------------------------------------------------------------ 10-13. role, qc, lesson, skill
-@mcp.tool()
+@_tool()
 def role(action: str, role: str | None = None, task: str | None = None, project: str | None = None):
     """The 9 roles. action list; action brief with role and task (+ project): the full brief for a subagent.
     Roles: ANALYZER, CONFIG_GENERATOR, CONFIG_PUSHER, DATA_COLLECTOR, STATE_VALIDATOR, LOG_REVIEWER, DOCUMENTOR,
@@ -688,7 +770,7 @@ def role(action: str, role: str | None = None, task: str | None = None, project:
     return _call(roles.role_brief, _s(), role, task, project)
 
 
-@mcp.tool()
+@_tool()
 def qc(action: str, role: str, item: str, project: str | None = None, verdict: str | None = None,
        findings: list[str] | None = None) -> dict:
     """SANITY_AGENT's review. "QC this", "review this claim": call qc action=check FIRST (role = who produced it,
@@ -704,7 +786,7 @@ def qc(action: str, role: str, item: str, project: str | None = None, verdict: s
     return _call(roles.qc_record, _s(), project, item, role, verdict, findings)
 
 
-@mcp.tool()
+@_tool()
 def lesson(action: str, role: str | None = None, title: str | None = None, category: str | None = None,
            issue: str | None = None, rule: str | None = None, project: str | None = None):
     """Lessons learned. action add: role, title, category (technical | process | format | safety), issue, rule
@@ -716,7 +798,7 @@ def lesson(action: str, role: str | None = None, title: str | None = None, categ
     return _call(roles.lesson_add, _s(), role, title, category, issue, rule, project)
 
 
-@mcp.tool()
+@_tool()
 def skill(action: str, name: str | None = None, query: str | None = None):
     """Skills NAVIGATOR ships (roles, scrambler) and the user's own skill folders. action list (+ query);
     action load with name: the skill's text."""
@@ -728,7 +810,7 @@ def skill(action: str, name: str | None = None, query: str | None = None):
 
 
 # ------------------------------------------------------------------ 14. scrambler
-@mcp.tool()
+@_tool()
 def scrambler(action: str, project: str | None = None, text: str | None = None, inp: str | None = None,
               mode: str = "default", terms: list[str] | None = None, level: str = "standard",
               map_private: bool = False, keep_descriptions: bool = False, name: str | None = None) -> dict:
@@ -741,9 +823,12 @@ def scrambler(action: str, project: str | None = None, text: str | None = None, 
       text      a piece of config or output (deep needs a project). No text comes back if the check fails.
       restore   project + text, or inp (a file / folder): real names back; LOCAL projects: file only
       map       project: how many values of each kind the map holds (counts only)
+      table     project (+ inp: the real files that were sanitized): the real -> scrambled table
+                (IPs, prefixes, ASNs, names) -> <project>/RESTORED/<time>-table/MAP_TABLE.md.
+                Path and counts only come back; the file holds real values: never upload it.
     mode default: secrets only. mode deep: also public IPs, public ASNs, hostnames, domains, users,
     descriptions, serials, MACs (restorable)."""
-    a = _act(action, ("sanitize", "text", "restore", "map"))
+    a = _act(action, ("sanitize", "text", "restore", "map", "table"))
     sc = Scrambler(_s())
     if a == "sanitize":
         _need(a, project=project)
@@ -755,11 +840,13 @@ def scrambler(action: str, project: str | None = None, text: str | None = None, 
     _need(a, project=project)
     if a == "restore":
         return _call(sc.restore, project, text, inp)
+    if a == "table":
+        return _call(sc.map_table, project, inp)
     return _call(sc.map_counts, project)
 
 
 # ------------------------------------------------------------------ 15. research
-@mcp.tool()
+@_tool()
 def research(query: str, project: str | None = None, max_results: int = 8, fetch: int = 0) -> dict:
     """Search the web through the local SearXNG (free, no API key) and optionally read the top pages.
 
@@ -773,17 +860,18 @@ def research(query: str, project: str | None = None, max_results: int = 8, fetch
 
 
 # ------------------------------------------------------------------ 16. local model
-@mcp.tool()
+@_tool()
 def local_model(action: str, project: str | None = None, task: str | None = None,
                 files: list[str] | None = None, host_model: str | None = None,
-                search: str | None = None) -> dict:
+                search: str | None = None, regex: bool = False) -> dict:
     """The local model (Ollama or any OpenAI-compatible endpoint on this host or LAN, MODELS.LOCAL in the
     settings). Use it when a LOCAL project's files must be read and your own model is a cloud model.
     action:
       status  which model this host runs (host_model cloud / local) and whether the local model answers
       ask     project, task (+ files: files or folders inside the project, default every file; + search: only
               the config blocks matching this text, as project action=search finds them: use it for large
-              configs, e.g. search="vlan 3102"). The local model reads the files
+              configs, e.g. search="vlan 3102"; regex=true for a regex, e.g. search="310[25]" for VLANs 3102 and
+              3105). The project's top-level notes come with the search results. The local model reads the files
               and answers; the answer is saved to <project>/OUT/LOCAL_MODEL_<time>.md. LOCAL project with a
               cloud host: you get the file name and size only, never the text; tell the user where it is.
               CLOUD project, or a host on the local model: the text comes back too.
@@ -801,7 +889,7 @@ def local_model(action: str, project: str | None = None, task: str | None = None
     if search:
         nts = _call(PF.notes, sc.pdir)          # the device list etc.: which platform each device runs
         head = "".join(f"===== {n} (project notes) =====\n{t}\n" for n, t in nts)
-        found = _call(PF.search, sc.pdir, search, files, False, 200, max(10000, limit - len(head)))
+        found = _call(PF.search, sc.pdir, search, files, regex, 200, max(10000, limit - len(head)))
         if not found["blocks"]:
             raise ToolError(f"search {search!r}: no match in the project files; nothing to give the local model")
         context = head + "".join(f"===== {b['file']} (line {b['line']}) =====\n{b['block']}\n"
@@ -810,11 +898,16 @@ def local_model(action: str, project: str | None = None, task: str | None = None
     else:
         context, used, left = _call(read_files, sc.pdir, files, limit)
         if left and not files:
-            raise ToolError(
-                f"the project's files are larger than the local model's input limit (MAX_INPUT_CHARS {limit} "
-                f"chars): {len(used)} file(s) would fit and {len(left)} would be left out or cut, so the answer "
-                "would come from the wrong files. Ask again with search= (the text you need, e.g. \"Vlan3102\"; "
-                "the project's top-level notes are added) or files=[...] (the files to read).")
+            # not an error: Hermes pauses a server after 3 rejected calls, and this is a "do it this way"
+            nxt = ("Call local_model action=ask again with search= (the text the task is about, e.g. search=\"3102\", "
+                   "or regex=true search=\"310[25]\" for VLANs 3102 and 3105): the matching config blocks from every "
+                   "file plus the project's top-level notes go to the local model.")
+            if not sc.hidden:
+                nxt += " Your own model is local, so project action=search returns those blocks to you directly."
+            return {"project": sc.project, "mode": sc.mode, "answered": False,
+                    "why": (f"the project's files are larger than the local model's input limit ({limit} chars): "
+                            f"{len(used)} file(s) would fit and {len(left)} would be left out or cut, so the answer "
+                            "would come from the wrong files."), "next": nxt}
     res = _call(lm.chat, task, context)
     out_dir = sc.pdir / "OUT"
     out_dir.mkdir(exist_ok=True)

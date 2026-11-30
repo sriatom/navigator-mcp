@@ -66,9 +66,14 @@ def pick(pdir: Path, files: list[str] | None) -> list[Path]:
     for f in files:
         p = _inside(root, f)
         if not p.exists():
+            # a model often puts a file in the wrong folder (CONFIG/DEVICE_DETAILS.txt): one file by that name is it
+            same = [q for q in _walk(root, root, named=True) if q.name.lower() == Path(f).name.lower()]
+            if len(same) == 1:
+                out.append(same[0])
+                continue
             have = ", ".join(f"{k} ({v} files)" for k, v in overview(pdir).items()) or "nothing"
-            raise ProjectFilesError(f"{f}: not in the project. It has: {have}. "
-                                    "Leave files out to use every file, or name one of those folders.")
+            raise ProjectFilesError(f"{f}: not in the project. It has: {have}. Top-level files are named "
+                                    "without a folder. Leave files out to use every file, or name one of those folders.")
         out += _walk(root, p, named=True)
     return out
 

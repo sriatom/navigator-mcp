@@ -33,3 +33,10 @@ def test_read_files_puts_notes_first_and_reports_what_is_left_out(tmp_path):
     text, used, left = read_files(_proj(tmp_path), None, 1000)
     assert used[0] == "DEVICES.txt" and text.startswith("===== DEVICES.txt")
     assert "CONFIG/a-C9500.txt (cut)" in left and "CONFIG/b-93360.txt" in left
+
+
+def test_a_file_named_in_the_wrong_folder_is_found(tmp_path):
+    p = _proj(tmp_path)
+    assert [x.name for x in PF.pick(p, ["CONFIG/DEVICES.txt"])] == ["DEVICES.txt"]
+    with pytest.raises(PF.ProjectFilesError, match="Top-level files are named without a folder"):
+        PF.pick(p, ["CONFIG/NOPE.txt"])

@@ -11,6 +11,9 @@ Mode = the project's model (decision #156): CLOUD = cloud models may see project
 only. A new project takes the model the host runs when it is created, unless mode is given. The words OPEN
 (= CLOUD) and LOCKED (= LOCAL) of older projects are still read and accepted. A folder without a mode file
 counts as LOCAL. LOCAL -> CLOUD needs the user's out-of-band approval (/pushok), like a device change.
+A folder NAVIGATOR never worked in (made by hand: no mode file, RUNLOG.md, TASK.md or state file) has no
+mode chosen yet: tools that read it ask the user LOCAL or CLOUD first, and that first choice is written at
+once (mode action=set). A folder already worked in without a mode file stays LOCAL (switching needs /pushok).
 """
 from __future__ import annotations
 
@@ -79,6 +82,10 @@ class Projects:
         if len(hits) > 1:
             raise ProjectError(f"{name!r} exists both at the top and under {self.s.adhoc}; ask the user which one")
         return hits[0]
+
+    def mode_chosen(self, pdir: Path) -> bool:
+        """False only for a folder NAVIGATOR never worked in: no mode file, RUNLOG.md, TASK.md or state file."""
+        return any(project_file(pdir, n).exists() for n in (MODE_FILE, "RUNLOG.md", "TASK.md", STATE_FILE))
 
     def mode(self, pdir: Path) -> str:
         try:
@@ -173,13 +180,14 @@ class Projects:
                                                     "DATA_COLLECT", "DATA_COLLECTOR"))
         raw = sorted(e.name for e in (pdir / "RAW").iterdir()) if (pdir / "RAW").is_dir() else []
         mode = self.mode(pdir)
-        return {"project": pdir.name, "path": str(pdir), "mode": mode,
+        chosen = self.mode_chosen(pdir)
+        return {"project": pdir.name, "path": str(pdir), "mode": mode if chosen else "UNSET", "mode_chosen": chosen,
                 "inventory": (project_file(pdir, INVENTORY_MARK).read_text().strip()
                               if project_file(pdir, INVENTORY_MARK).exists() else None),
                 "ticket_id": st.get("ticket_id"),
                 "status": st.get("status", "unknown"), "phase": st.get("phase"), "ask": st.get("ask"),
                 "user_files": own[:50], "raw_files": raw[:50], "folders": _folders(pdir),
-                "next": self._next(mode, host)}
+                "next": self._next(mode, host) if chosen else mode_question(pdir.name)}
 
     def _next(self, mode: str, host: str | None = None) -> str:
         if mode != LOCAL:
@@ -246,6 +254,13 @@ class Projects:
         project_file(pdir, MODE_FILE).write_text(mode + "\n")
         self.log(pdir, "NAVIGATOR", f"MODE {old} -> {mode}", "OK")
         return {"project": pdir.name, "mode": mode, "was": old}
+
+
+def mode_question(name: str) -> str:
+    return (f"Project {name} has no mode yet: its folder was made outside NAVIGATOR. Before reading it, ask the "
+            "user exactly once: LOCAL (only the local model reads its files) or CLOUD (cloud models may read "
+            f"them)? Then call mode action=set project={name} mode=<their answer> and carry on. Do not choose "
+            "for them. This first choice needs no /pushok; changing it later does.")
 
 
 def _folders(pdir: Path) -> dict:

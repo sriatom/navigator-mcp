@@ -35,7 +35,7 @@ Start with these five. Every other document is listed in **docs/README.md**, the
 4. [docs/HOW_TO_USE.md](docs/HOW_TO_USE.md): daily use on any host; projects; the CLOUD / LOCAL chat model.
 5. [docs/CHEATSHEET.md](docs/CHEATSHEET.md): what to say in chat and which tool it calls.
 
-design/, decisions/ and labs/ hold the plans as written, every decision, and the test labs.
+Feature list per layer: [docs/FEATURES.md](docs/FEATURES.md). Test labs: labs/.
 
 **Models:** NAVIGATOR has no model of its own. The host's chat model is CLOUD or LOCAL (on Hermes per
 thread: `/model cloud`, `/model local`). LOCAL project data never goes to a cloud model; a local model
@@ -61,7 +61,7 @@ templates); `EXTRA_SKILLS` in `navigator.yml` only adds your own.
 | `qc` | check, record | SANITY_AGENT's 8-point checklist and verdict in the run log |
 | `lesson` | add, list | lessons learned, append-only; LOCAL projects must be generic |
 | `skill` | list, load | shipped skills plus your own folders |
-| `scrambler` | sanitize, text, restore, map | the scrambler (below) |
+| `scrambler` | sanitize, text, restore, map, table | the scrambler (below) |
 | `research` | (query, fetch) | web search through the local SearXNG; LOCAL: generic queries only; always logged ([docs/SEARXNG.md](docs/SEARXNG.md)) |
 | `local_model` | status, ask | a local OpenAI-compatible model (Ollama…) reads project files; LOCAL on a cloud host: the answer stays in `OUT/` ([docs/LOCAL_MODELS.md](docs/LOCAL_MODELS.md)) |
 
@@ -76,7 +76,7 @@ The per-layer tables below describe the same functions as the standalone `atlas-
 - **default:** secrets only (passwords, type-7, enable secrets, TACACS/RADIUS keys, SNMP communities and v3 keys, routing auth keys, PSKs, hashes, certificates). Nothing else changes.
 - **deep:** default plus public IPs, public BGP ASNs, hostnames, domains, users, descriptions, serials, MACs and denylist terms, mapped per project and restorable. `level: strict` also maps object, ACL, VRF and policy names.
 
-Every run is leak-checked; a failed run is written to `SANITIZED/<ts>-<mode>-FAILED`, and `sanitize_text` then returns no text. Maps are kept privately in `~/.navigator/scrambler/<project>/map.json` (mode 600).
+Every run is leak-checked; a failed run is written to `SANITIZED/<ts>-<mode>-FAILED`, and `sanitize_text` then returns no text. Maps are kept privately in `~/.navigator/scrambler/<project>/map.json` (mode 600). `action=table` writes the real-to-scrambled table (every IP address, subnet rule, ASN and name) to `<project>/RESTORED/<ts>-table/MAP_TABLE.md` for you to keep; only the path and counts come back, and the file is never uploaded.
 
 ```bash
 navigator-mcp                                  # stdio; settings in navigator.yml (or NAVIGATOR_BOOTSTRAP)
@@ -192,16 +192,16 @@ The whole change path, its safety checks and what is planned: [docs/RUDDER.md](d
 
 | Tool | What it does |
 |---|---|
-| `change_propose` | check lines (deny list), refuse PRODUCTION, lock devices, save the baseline, dry-run diff on the device, send the approval request (code only to the human's Telegram) |
+| `change_propose` | check lines (deny list), lock devices (PRODUCTION too, flagged in the request), save the baseline, dry-run diff on the device, send the approval request (code only to the human's Telegram) |
 | `change_status` | waiting_approval / approved / applied / failed / rejected / expired / cancelled, diff per device, next step |
 | `change_apply` | only after `/pushok`: drift check → commit with the switch's rollback timer → verify → confirm, or roll back |
 | `change_cancel` / `change_list` | release locks and void the approval / recent tickets |
 | `change_schedule` (and `change_propose(at=...)`) | apply at a set time: approved in advance, 30 s notice with a stop code, applied by `rudder-scheduler` ([docs/SCHEDULER.md](docs/SCHEDULER.md)) |
 
-There is **no approve tool**. With the Hermes approval channel, `hermes -p <approver profile> send` delivers
+**Only a person approves.** With the Hermes approval channel, `hermes -p <approver profile> send` delivers
 the request to a separate bot, and the `push-approve` plugin turns `/pushok CODE` into a decision file.
 RUDDER keeps only hashes of the code, and an approval works once.
-Settings are in `rudder.yml` (`APPROVAL`, `COMMIT_TIMER`, `ALLOW_PRODUCTION`, `DENY_LINES`).
+Settings are in `rudder.yml` (`APPROVAL`, `COMMIT_TIMER`, `DENY_LINES`).
 
 Arista over eAPI uses configuration sessions:
 1. **Dry run:** a session, its diff, then abort.

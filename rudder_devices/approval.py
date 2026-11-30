@@ -117,6 +117,16 @@ def approvers(cfg: dict) -> list[str] | str:
     return "*" if not items or "*" in items else items
 
 
+def test_approvers(cfg: dict) -> list[str]:
+    """APPROVAL.TEST_APPROVERS: user IDs of test accounts that may approve from a script (Slack: a user token,
+    whose posts Slack marks as an app's). Default none: a message a bot or an app posted never approves."""
+    v = cfg.get("TEST_APPROVERS")
+    if v in (None, "", "-", []):
+        return []
+    return [str(x).strip() for x in (v if isinstance(v, list) else str(v).split(","))
+            if str(x).strip() and str(x).strip() != "*"]
+
+
 class HermesChannel:
     name = "hermes"
 
@@ -135,6 +145,7 @@ class HermesChannel:
             raise ApprovalError(f"APPROVAL.METHOD {self.method} needs APPROVAL.CHANNEL (the approval channel's ID)")
         self.approvers = approvers(cfg)
         self.self_approve = str(cfg.get("SELF_APPROVE", True)).strip().lower() not in ("0", "false", "no", "off")
+        self.test_approvers = test_approvers(cfg)
         self.decisions = FileDecisions(Path(os.path.expanduser(str(cfg.get("APPROVAL_DIR",
                                                                             "~/.hermes/push-approvals")))))
         self.reply_profiles = {str(p).lower() for p in (cfg.get("REPLY_PROFILES") or [])}
@@ -199,7 +210,8 @@ class HermesChannel:
     def rules(self, requester: str | None = None) -> dict:
         """What the push-approve plugin must check before it records a decision for this code."""
         return {"method": self.method, "channel": self.chat, "approvers": self.approvers,
-                "requester": str(requester or ""), "self_approve": self.self_approve}
+                "requester": str(requester or ""), "self_approve": self.self_approve,
+                "test_approvers": self.test_approvers}
 
     def request(self, label: str, message_for: callable, requester: str | None = None) -> dict:
         """Open a code, send the message (built with the code), return the hashes only."""

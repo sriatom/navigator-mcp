@@ -2,7 +2,8 @@
 through the same channel and protocol RUDDER uses for device changes (/pushok on the approver's Telegram).
 
 mode_set(project, "CLOUD") on a LOCAL project sends the request and returns waiting_approval; call it
-again after the user approved and it switches the mode. A request expires after TTL_MIN (default 30)."""
+again after the user approved and it switches the mode. A request expires after TTL_MIN (default 30).
+A folder with no mode chosen yet (Projects.mode_chosen) takes the user's first choice at once, either mode."""
 from __future__ import annotations
 
 import json
@@ -28,7 +29,8 @@ class ModeChanger:
 
     def get(self, project: str) -> dict:
         pdir = self.projects.find(project)
-        out = {"project": project, "mode": self.projects.mode(pdir)}
+        chosen = self.projects.mode_chosen(pdir)
+        out = {"project": project, "mode": self.projects.mode(pdir) if chosen else "UNSET", "mode_chosen": chosen}
         p = self._req(project)
         if p.is_file():
             out["pending_request"] = json.loads(p.read_text())["to"]
@@ -41,6 +43,13 @@ class ModeChanger:
         pdir = self.projects.find(project)
         cur = self.projects.mode(pdir)
         rp = self._req(project)
+        if not self.projects.mode_chosen(pdir):           # first choice for a hand-made folder: the user's answer
+            if rp.is_file():
+                self.channel.close(json.loads(rp.read_text())["approval"])
+                rp.unlink()
+            self.projects.set_mode_now(project, mode)
+            self.projects.log(pdir, "NAVIGATOR", f"mode {mode} chosen by the user on first use (no mode before)", "OK")
+            return {"project": project, "mode": mode, "was": "UNSET", "changed": True, "state": "first_choice"}
         if mode == cur:
             rp.unlink(missing_ok=True)
             return {"project": project, "mode": cur, "changed": False}

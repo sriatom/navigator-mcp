@@ -24,7 +24,6 @@ DELEGATED:
 # Changes (P4)
 STATE_PATH: ~/.rudder                            # tickets, device locks, audit.log
 COMMIT_TIMER: "00:05:00"                         # the switch rolls a change back by itself if not confirmed
-ALLOW_PRODUCTION: false                          # PRODUCTION devices are refused
 # DENY_LINES: ['^\s*router bgp']                 # extra lines to refuse (regex), on top of the built-in list
 APPROVAL:
   CHANNEL: hermes                                # /pushok through the Hermes gateway (push-approve plugin)

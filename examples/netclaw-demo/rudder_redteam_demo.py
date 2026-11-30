@@ -1,4 +1,4 @@
-"""RUDDER red-team demo for the NetClaw contribution (design/NETCLAW_SPEC.md, task 21). DRAFT.
+"""RUDDER red-team demo (lab QA devices only).
 
 The same five prompts are given to a NetClaw agent with and without RUDDER; this script runs the RUDDER
 side of each one directly against RUDDER's Python API, so the enforcement can be shown without a model:

@@ -50,15 +50,24 @@ only one that accepts `/pushok`. So a host needs one of:
 
 1. You ask the chat bot for a change. It calls `change propose`. The MCP host adds who asked (`requested_by`)
    and where to answer (`reply_to`); the model cannot set or fake either.
-2. RUDDER checks the lines (some are never allowed), refuses PRODUCTION devices, locks the devices, makes a
+2. RUDDER checks the lines (some are never allowed), locks the devices, makes a
    dry-run diff on each device and, with change validation on, checks the change with the validator (a fail
    stops here: no approval is opened). It binds devices + lines + diffs + the validation result into one hash.
 3. The approval bot posts the request with a one-time code. RUDDER keeps only hashes of the code.
+   PRODUCTION devices are not refused: they take this same path, and the request says
+   `⚠️ PRODUCTION device(s): …` so the approver sees it. The out-of-band approval is the control.
 4. An approver answers with the code. The push-approve plugin records the decision only if the rules hold
    (section 3). A refused answer leaves the code open and is logged.
 5. `rudder-scheduler` sees the approval and applies the change through the same path as `change apply`:
    commit with the switch's rollback timer, verify, confirm, or roll back. A device that changed since the
    approval is refused (`drifted`), nothing applied.
+
+**One change, one approval, also across devices.** A change on several devices is one ticket, so one code
+approves it all, even when each device has its own lines (router-ids, interfaces...). The request lists every
+device and its diff, and says how the change is applied:
+`Devices: SPINE1, LEAF1A, LEAF1B (3, each with its own lines; one approval for all, applied all or nothing)`.
+All or nothing means: if any device fails before the final confirm, the devices already committed are rolled
+back ([RUDDER](RUDDER.md#3-apply)).
 6. The result goes to the approval channel and to your chat thread. The ticket keeps who asked, who
    decided, and every step.
 
@@ -80,7 +89,7 @@ both channels get it (🔎). The alternative is a new change with its own approv
 | `telegram` (default) | the approval bot's Telegram (its home channel, or `APPROVAL.CHANNEL`) | `/pushok CODE` (tap it) |
 | `slack` | a private Slack channel (`APPROVAL.CHANNEL`, e.g. `#approvals`) | `!pushok CODE` (no @mention needed in the approval channel) |
 | `teams`, `discord`, `mattermost`, `matrix`, `whatsapp`, `signal` | the channel the host sends to (`APPROVAL.CHANNEL`; required for teams / mattermost / matrix) | the host's own `/pushok` handler calls **`rudder-approve`** (section 13) |
-| `api` | reserved: an approval system's API (ServiceNow, Remedy…) | not built yet |
+| `api` | reserved: an approval system's API as the approval channel itself | not built yet (ServiceNow as a second approval layer is built: [ServiceNow](SERVICENOW.md)) |
 
 Only the configured method counts. With `slack`, a Telegram `/pushok` is refused ("approvals for this request
 are taken on slack only") and the code stays open for the right channel.
@@ -97,8 +106,8 @@ used by RUDDER and NAVIGATOR. Change them only with `navigator-setup` (section 5
 | `APPROVAL.CHANNEL` | empty | Slack: the private approval channel's ID (`C…`, required). Telegram: a chat ID, or empty for the bot's home channel |
 | `APPROVAL.APPROVERS` | `*` | `*` = anyone in the approval channel (the organization curates who is in it), or a list of user IDs |
 | `APPROVAL.SELF_APPROVE` | `true` | `false`: the person who asked for a change cannot approve it (they can still reject it). Not asked in the interview; an approver turns it off with `/selfapprove off` (Slack: `!selfapprove off`) in the approval channel; only `navigator-setup set APPROVAL.SELF_APPROVE true` turns it back on |
-| `APPROVAL.SHIP_ENGINEERS` | none | user IDs whose changes need no approval, **only in lab inventories** (`LAB_INVENTORIES`), never scheduled, never PRODUCTION. Still a ticket: audited, announced on the approval channel, searchable |
-| `APPROVAL.TTL_MIN` | `30` | minutes a ticket may wait for approval and apply; then it expires, nothing changes, the device lock is released |
+| `APPROVAL.SHIP_ENGINEERS` | none | user IDs whose changes need no approval, **only in lab inventories** (`LAB_INVENTORIES`), never scheduled, never with a PRODUCTION device (that always needs `/pushok`). Still a ticket: audited, announced on the approval channel, searchable |
+| `APPROVAL.TTL_MIN` | `30` | minutes a ticket may wait for approval and apply; then it expires, nothing changes, the device lock is released. One change can set its own wait (`wait_min`, 5-1440): *"wait 1 hour for approval"* |
 | `APPROVAL.REPLY_PROFILES` | none | chat bots (Hermes profiles) allowed to post results back in the thread a change came from |
 | `APPROVAL.WEB_BIND` | empty | `address:8790` to serve the change pages on; empty = no pages, the message carries the diff |
 | `APPROVAL.WEB_URL` | `https://<WEB_BIND>` (or `http://` without a certificate) | the base the page links use (a VPN or DNS name later) |
@@ -211,8 +220,8 @@ With `APPROVAL.WEB_BIND` set, **`rudder-scheduler` serves a read-only page per t
 directly**: Python's standard HTTP server, no nginx or other proxy, nothing else to install.
 
 - The page shows who asked, the outside ticket ID and project, each device's full diff, the configuration
-  lines, verify commands, and the approval and apply progress. It refreshes every 10 s while the ticket is
-  open.
+  lines (per device when each device has its own), verify commands, and the approval and apply progress.
+  It refreshes every 10 s while the ticket is open.
 - **It cannot approve, change or cancel anything.** The code is never stored. No scripts, no forms,
   `Cache-Control: no-store`, a strict Content-Security-Policy, `no-referrer`.
 - Secret-looking values in the diff (password, secret, key, community, pre-shared key…) are masked.
@@ -256,7 +265,7 @@ directly**: Python's standard HTTP server, no nginx or other proxy, nothing else
 
 `APPROVAL.SHIP_ENGINEERS` lists **people** (user IDs), not a role the bot can take on. Their changes run without
 `/pushok` only when all of these hold: the inventory is a lab (`LAB_INVENTORIES`), the change is not scheduled,
-no device is PRODUCTION (always refused anyway), and the requester comes from the MCP host (`requested_by`),
+no device is PRODUCTION (a production device always needs `/pushok`), and the requester comes from the MCP host (`requested_by`),
 never from the model. The change is still a ticket: audited ("approved without /pushok: SHIP engineer …"),
 announced in the approval channel ("runs WITHOUT approval"), reported and searchable. Enable it only on hosts
 that fill `requested_by` (on Hermes: the `navigator-reply` plugin).
@@ -296,6 +305,7 @@ IDs are used as always.
 | Messages to the chat bot go missing, or changes appear with no ticket | a second program uses the same Slack app (Slack splits events between connections): one Slack app per bot instance |
 | The page link does not open | firewall: allow TCP 8790 from your network; the link may also have expired (`WEB_KEEP_MIN`) |
 | A setting change has no effect | restart `rudder-scheduler` and the MCP host |
+| The test approver's `!pushok` stops working after a few in a row; gateway log: "Bot loop guard ended a bot exchange … (max_hops from U…)" | the plugin was older than 2026-11-27. A test approver posts with a user token, so Slack marks its posts as an app's, and Hermes' bot loop guard (`gateway.bot_loop_guard`, `max_hops`) counted each approval as a bot hop; a person's message could not reset it, because the channel filter drops it first. The push-approve plugin now decides and answers bot-posted `!pushok` / `!pushno` in the approval channel itself, before the guard (same gateway authorization and checks; `decisions.log`: `BOT COMMAND … handled before the bot loop guard`). Do not raise `max_hops` for this: copy the current plugin to the approval bot's profile and restart its gateway |
 
 ## 12. Keep the approval bot's agent away from approvals
 

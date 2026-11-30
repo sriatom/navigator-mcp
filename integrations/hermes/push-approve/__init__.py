@@ -8,7 +8,9 @@ RUDDER / NAVIGATOR codes carry rules in the pending file (JSON): method, channel
 self_approve. A decision is recorded only when:
   - the command came from that method (telegram / slack) and, if a channel is set, from that channel;
   - the sender is an approver ("*" = anyone in the channel: the organization curates who is in it);
-  - for an approval with self_approve false: the sender is not the person who asked for the change.
+  - for an approval with self_approve false: the sender is not the person who asked for the change;
+  - a message a bot or an app posted (Slack marks user-token posts as the app's) decides only when its sender
+    is in test_approvers (APPROVAL.TEST_APPROVERS, default none); codes without rules never take one.
 A refused command leaves the code open (a real approver can still decide) and is logged.
 The decision file's first line is the verdict; the second says who decided.
 Codes without rules (plain-text pending file: nv-push) work as before.
@@ -20,6 +22,8 @@ Two guards (2026-11-14, after this bot's agent approved a code a user had pasted
   pre_gateway_dispatch  in the Slack approval channel only approval commands pass (`!pushok CODE`,
                         !pushok CODE, /pushok CODE, with or without backticks or an @mention are turned
                         into /pushok CODE); every other message there is dropped, so the agent never sees it.
+                        A bot- or app-posted /pushok or /pushno there (a test approver) is decided and answered
+                        right here, before the gateway's bot loop guard would count it as a bot hop (2026-11-27).
   pre_tool_call         this bot's agent may not touch the approval machinery (this plugin, the approval
                         folder, code hashes, tickets): approving is human-only.
 """
@@ -57,6 +61,10 @@ def _who(source) -> tuple[str, str, str, str, str]:
             str(getattr(source, "user_id", "") or ""), str(getattr(source, "user_name", "") or ""))
 
 
+def _is_bot(source) -> bool:
+    return bool(getattr(source, "is_bot", False))
+
+
 def _check(rules: dict, verdict: str, source) -> str | None:
     """None if this sender may decide; otherwise why not."""
     plat, chat, parent, user, _ = _who(source)
@@ -66,6 +74,8 @@ def _check(rules: dict, verdict: str, source) -> str | None:
     channel = str(rules.get("channel") or "")
     if channel and channel not in (chat, parent):
         return "approvals for this request are taken only in the approval channel"
+    if _is_bot(source) and user not in [str(x) for x in (rules.get("test_approvers") or [])]:
+        return "a message posted by a bot or an app cannot approve (only a listed test approver can)"
     apr = rules.get("approvers", "*")
     if apr not in ("*", ["*"]) and user not in [str(x) for x in (apr or [])]:
         return "you are not on the approvers list for this request"
@@ -103,6 +113,9 @@ def _decide(raw: str, verdict: str, source=None) -> str:
             return f"⛔ Not recorded: {why}. The request is still open."
         what = str(rules.get("label") or "request")
         body = f"{verdict}\n{uname} ({user}) on {plat}".strip()
+    elif _is_bot(source):
+        _log(f"REFUSED {cmd} (no rules) from {uname} ({user}) on {plat}:{chat}: posted by a bot or an app")
+        return "⛔ Not recorded: a message posted by a bot or an app cannot approve. The request is still open."
     else:
         what = text
         body = verdict
@@ -183,13 +196,18 @@ def _channels() -> set[str]:
     return set()
 
 
-def on_gateway_dispatch(event=None, **_kw):
-    src = getattr(event, "source", None)
+def _in_approval_channel(src) -> bool:
     plat = getattr(getattr(src, "platform", None), "value", getattr(src, "platform", ""))
     if str(plat) != "slack":
-        return None
+        return False
     chans = _channels()
-    if not chans or not ({str(getattr(src, "chat_id", "") or ""), str(getattr(src, "parent_chat_id", "") or "")} & chans):
+    return bool(chans) and bool(
+        {str(getattr(src, "chat_id", "") or ""), str(getattr(src, "parent_chat_id", "") or "")} & chans)
+
+
+def on_gateway_dispatch(event=None, **_kw):
+    src = getattr(event, "source", None)
+    if not _in_approval_channel(src):
         return None
     text = str(getattr(event, "text", "") or "")
     clean = re.sub(r"[`*_~]", "", text).strip()
@@ -209,6 +227,63 @@ def on_gateway_dispatch(event=None, **_kw):
         return None
     _log(f"DROPPED a non-command message in the approval channel from {getattr(src, 'user_id', '')}")
     return {"action": "skip", "reason": "approval channel: approval commands only"}
+
+
+# A test approver (APPROVAL.TEST_APPROVERS) posts with a user token, so Slack marks its !pushok as an app post
+# and the gateway's bot loop guard (gateway.bot_loop_guard) counts each one as a bot hop. After max_hops
+# approvals in a row the guard dropped the rest silently (2026-11-27 demo), and nothing resets it: the human
+# message that would is dropped by the filter above. A bot-posted approval command is not a bot conversation,
+# so this plugin answers it here, before the guard: same gateway authorization, same _check rules, the reply
+# goes back through the receiving adapter. Human posts take the normal command path, unchanged.
+def _gateway_call(gateway, *names):
+    for name in names:
+        fn = getattr(gateway, name, None)
+        if callable(fn):
+            return fn
+    return None
+
+
+async def _answer_bot_command(event, gateway, cmd: str, code: str) -> bool:
+    """True when the command was decided and answered here (the event must then be dropped)."""
+    src = event.source
+    auth = _gateway_call(gateway, "_is_user_authorized_for_source", "_is_user_authorized")
+    adapter_for = _gateway_call(gateway, "_delivery_adapter_for", "_intake_adapter_for")
+    if auth is None or adapter_for is None:
+        return False                                    # unknown gateway: the normal path decides
+    try:
+        if not auth(src):
+            return False                                # the gateway refuses this sender, as before
+        adapter = adapter_for(src)
+    except Exception:  # noqa: BLE001 - fall back to the normal path
+        return False
+    if adapter is None:
+        return False
+    reply = _decide(code, "approved" if cmd == "pushok" else "rejected", src)
+    meta, meta_fn = None, _gateway_call(gateway, "_reply_metadata")
+    try:
+        meta = meta_fn(event) if meta_fn else None
+    except Exception:  # noqa: BLE001 - reply at channel level
+        meta = None
+    try:
+        await adapter.send(str(getattr(src, "chat_id", "") or ""), reply, metadata=meta or None)
+        sent = "answered"
+    except Exception as e:  # noqa: BLE001 - the decision stands; only the reply is lost
+        sent = f"reply failed ({type(e).__name__})"
+    _log(f"BOT COMMAND {cmd} from {getattr(src, 'user_id', '')} handled before the bot loop guard: {sent}")
+    return True
+
+
+async def on_gateway_dispatch_async(event=None, gateway=None, **_kw):
+    """The registered hook: on_gateway_dispatch, plus bot-posted approval commands answered here."""
+    result = on_gateway_dispatch(event)
+    src = getattr(event, "source", None)
+    if gateway is None or not _is_bot(src) or (result or {}).get("action") == "skip" or not _in_approval_channel(src):
+        return result
+    text = (result or {}).get("text") or str(getattr(event, "text", "") or "")
+    m = re.match(r"^/(push(?:ok|no)) ([A-Z0-9]{4,12})$", text.strip())
+    if m and await _answer_bot_command(event, gateway, m.group(1), m.group(2)):
+        return {"action": "skip", "reason": "approval channel: bot approval command answered by push-approve"}
+    return result
 
 
 # --------------------------------------------------------------------------- the agent keeps out
@@ -236,5 +311,5 @@ def register(ctx) -> None:
     ctx.register_command("pushno", _no, description="Reject a pending push or change", args_hint="<code>")
     ctx.register_command("selfapprove", _selfapprove, description="Turn self-approval off (approvers only)",
                          args_hint="off")
-    ctx.register_hook("pre_gateway_dispatch", on_gateway_dispatch)
+    ctx.register_hook("pre_gateway_dispatch", on_gateway_dispatch_async)
     ctx.register_hook("pre_tool_call", on_pre_tool_call)

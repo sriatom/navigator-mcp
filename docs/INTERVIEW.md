@@ -30,16 +30,17 @@ navigator-setup show       # what is set now
 | **APPROVAL.APPROVERS** | `*` (anyone in the approval channel; you curate who is in it) or user IDs | IDs |
 | **APPROVAL.SELF_APPROVE** | not asked (default true); a note says an approver turns it off with `/selfapprove off` in the approval channel, and only `navigator-setup set APPROVAL.SELF_APPROVE true` turns it back on | printed note |
 | **APPROVAL.SHIP_ENGINEERS** | user IDs whose lab changes need no approval (lab inventories only, still audited); `-` for none | IDs, never `*` |
+| **APPROVAL.TEST_APPROVERS** | Slack only. May a test account approve from a script? Its Slack user ID(s), or `-` for **no (the default)**. Slack marks a user token's posts as the app's; NAVIGATOR then sets `SLACK_ALLOW_BOTS=all` on the approval bot, and push-approve still refuses every bot or app post except these users'. Anyone holding that account's token can approve, so keep it for lab hosts. Each one must also be an approver | IDs, never `*`; METHOD slack |
 | **APPROVAL.PAGES_KEEP_DAYS** | days to keep finished tickets, their change pages and baseline records (default 90) | 1–3650 |
 | **APPROVAL.CLEANUP_AT** | the daily clean-up time, local HH:MM (default 02:00), or `off` | HH:MM |
 
-When approvals change (METHOD, BOT, CHANNEL, APPROVERS, SELF_APPROVE, SHIP_ENGINEERS), a **test code is sent
+When approvals change (METHOD, BOT, CHANNEL, APPROVERS, SELF_APPROVE, SHIP_ENGINEERS, TEST_APPROVERS), a **test code is sent
 the new way** and nothing is saved until someone approves it there. Every file is backed up first and every
 change is logged in `<STATE_PATH>/settings.log`. Afterwards restart `rudder-scheduler` and the MCP host.
 
 Not asked, set with `navigator-setup set`: `APPROVAL.REPLY_PROFILES` (chat bots that may post results in a
 thread), `APPROVAL.WEB_BIND` / `WEB_URL` (change pages on TCP 8790), `APPROVAL.TTL_MIN` (minutes a ticket
-may wait), `APPROVAL.MENTION`.
+may wait, default 30; one change can ask for its own wait), `APPROVAL.MENTION`.
 
 ## 2. Inventories
 

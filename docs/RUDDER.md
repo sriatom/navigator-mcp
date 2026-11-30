@@ -8,25 +8,36 @@ propose ──▶ /pushok by a person, outside the chat ──▶ apply ──�
                                                                    └──▶ or roll back
 ```
 
-The agent can ask for a change. It cannot approve one, apply one early or change the rules. There is no
-approve tool anywhere.
+The agent can ask for a change. It cannot approve one, apply one early or change the rules. Only a person
+approves, in a separate approval channel.
 
 ## The path of one change
 
 ### 1. Propose
 
-The agent calls `change action=propose` with the devices and the exact lines. Before anyone is asked,
-RUDDER does all of this:
+The agent calls `change action=propose` with the devices and the exact lines. **One change is one ticket**,
+also when it spans several devices: `lines` is either one list (the same lines on every device) or a map
+from device to its own lines, for a change where each device needs different values:
+
+```
+change action=propose inventory=FABRIC description="OSPF area 0 on the spine-leaf links"
+  lines={"SPINE1":  ["router ospf 1", "router-id 10.0.0.1", ...],
+         "LEAF1A":  ["router ospf 1", "router-id 10.0.0.11", ...],
+         "LEAF1B":  ["router ospf 1", "router-id 10.0.0.12", ...]}
+```
+
+The person approves the whole change once. One ticket still holds one kind of device (the lines are platform
+syntax). Before anyone is asked, RUDDER does all of this:
 
 | Step | What RUDDER does |
 |---|---|
 | Deny list | Every line is checked. Lines that could lock you out or wipe the box are never pushed: `reload`, `erase`, `delete`, `format`, `boot`, `username`, `aaa`, `enable secret`, SSH and management API settings, `write` / `copy`, `bash`, `run`, `do`, `checkpoint`, `rollback`, `line vty`, and more. A host can add its own (`DENY_LINES`). |
-| PRODUCTION refused | A device marked PRODUCTION in the inventory is refused (`ALLOW_PRODUCTION` is off). |
+| PRODUCTION flagged | A device marked PRODUCTION in the inventory is not refused: it goes through the same dry run and out-of-band approval, and the approval request flags it (`⚠️ PRODUCTION device(s): …`). It never runs without `/pushok` (no SHIP engineer bypass). |
 | Per-device lock | Each device is locked to this ticket. A second change to the same device is refused until the first one ends. |
 | Baseline | The running config of each device is saved as a record before anything else, with its hash. |
 | Dry-run diff | The diff is made **on the device itself**: a config session on Arista, the candidate config on PAN-OS, a diff against the running config on Cisco. Nothing is committed. |
 | Validation (when on) | RUDDER checks the change against a model of the network, such as Batfish ([below](#change-validation)). A fail stops the change here. |
-| One hash | Devices, lines, baselines, diffs, the validation result and the schedule time (if any) are bound into one hash. The approval is for that hash only. |
+| One hash | Devices, each device's lines, baselines, diffs, the validation result and the schedule time (if any) are bound into one hash. The approval is for that hash only. |
 | Approval request | A one-time code goes to the approval channel only. RUDDER keeps only hashes of the code. |
 
 ### 2. Approve, out of band
@@ -36,15 +47,21 @@ a **separate approval bot**, never the chat bot, so the bot that asks can never 
 plugin checks the method, the channel, the approver and (with `SELF_APPROVE: false`) that the approver is not
 the requester. `/pushno CODE` rejects. Details: [Approvals](APPROVALS.md).
 
-A ticket waits `TTL_MIN` minutes (default 30). Then it expires: nothing changes and the locks are released.
+A ticket waits `TTL_MIN` minutes (default 30; 5 to 1440, set with `navigator-setup set APPROVAL.TTL_MIN 60`).
+One change can wait longer or shorter: say so when you ask (*"... and wait 1 hour for approval"*), and the
+agent passes `wait_min=60` (5 to 1440; not with a scheduled time). The approval message shows the wait.
+Then it expires: nothing changes and the locks are released. In ServiceNow `gate` mode an approved change
+waits instead until the end of the change request's planned window.
 
 ### 3. Apply
 
 `rudder-scheduler` sees the approval and applies within seconds, through the same code as `change action=apply`.
+A ticket with several devices is applied **all or nothing**: each step below runs on every device before the
+next step starts.
 
-1. **Drift check.** RUDDER makes the dry-run diff again. If any device now gives a different diff, someone
-   changed it since the approval. The ticket stops as `drifted` and nothing is applied.
-2. **Commit with a rollback point**, per device:
+1. **Drift check, every device.** RUDDER makes the dry-run diff again. If any device now gives a different
+   diff, someone changed it since the approval. That device is `drifted` and nothing is applied anywhere.
+2. **Commit with a rollback point, every device:**
 
    | Platform | Rollback point |
    |---|---|
@@ -52,14 +69,20 @@ A ticket waits `TTL_MIN` minutes (default 30). Then it expires: nothing changes 
    | Cisco IOS / IOS-XE / NX-OS | a checkpoint file or NX-OS checkpoint, taken just before the lines |
    | PAN-OS | the running config saved on the firewall, then an API commit |
 
-3. **Verify.** The verify commands given with the change must show what was expected. On Arista, the same
-   lines must also change nothing any more. With validation on, the live config is also validated again, still
-   inside the rollback window.
-4. **Confirm or roll back.** A pass confirms and removes the rollback point. A fail rolls back. On Arista, a
-   RUDDER crash between commit and confirm is rolled back by the switch's timer. On Cisco and PAN-OS the
-   ticket keeps the exact manual rollback command, and the device is marked for a person to check.
+3. **Verify, every device**, once all of them are committed (so a check that needs both ends, such as an
+   OSPF or BGP neighbour, can pass). The verify commands given with the change must show what was expected. On
+   Arista, each device's lines must also change nothing any more. With validation on, the live config is also
+   validated again, still inside the rollback window.
+4. **Confirm, every device.** A pass on every device confirms them all and removes the rollback points.
 
-RUDDER stops at the first device that fails. Devices not yet touched stay untouched.
+If any device fails in steps 1 to 3 (drift, a refused commit, a failed verify, a lost connection), **every
+device already committed is rolled back** and the rest are not touched (`not_touched`): the network is left as
+it was before the change. RUDDER also rolls everything back if the steps took so long that the first Arista
+commit timer would run out before the confirm (timer minus 20 s). Only a failed confirm, which is rare (the
+switch lost the session), can leave a **partial** result: devices confirmed before it keep the change, the rest
+are rolled back; the ticket says `result: partial` and needs a person. On Arista, a RUDDER crash between
+commit and confirm is rolled back by the switch's timer. On Cisco and PAN-OS the ticket keeps the exact manual
+rollback command, and the device is marked for a person to check. Why all or nothing: decision #166.
 
 The result goes to the approval channel and back to the chat thread the change came from.
 
@@ -169,10 +192,26 @@ a summary and the link. See [Cloud and local models](LOCAL_MODELS.md).
 | Setting | Effect |
 |---|---|
 | `APPROVAL.SELF_APPROVE` | `true` (default): the person who asked may approve their own change, fine for a lab or a one-person team. `false`: another approver must approve; the requester can still reject. |
-| `APPROVAL.SHIP_ENGINEERS` | user IDs of people whose changes run without `/pushok`, **only** in lab inventories, never scheduled, never PRODUCTION. The requester comes from the host, never from the model. The change is still a ticket: audited, announced on the approval channel as "runs WITHOUT approval", reported and searchable. |
+| `APPROVAL.SHIP_ENGINEERS` | user IDs of people whose changes run without `/pushok`, **only** in lab inventories, never scheduled, never with a PRODUCTION device. The requester comes from the host, never from the model. The change is still a ticket: audited, announced on the approval channel as "runs WITHOUT approval", reported and searchable. |
 
 Both are set only on the host's shell with `navigator-setup`, and a change to how approving works is saved
 only after a test code sent the new way was approved there.
+
+## ServiceNow: two-layer approval
+
+ServiceNow support is built in and optional (`SERVICENOW.MODE`, off by default). In `gate` mode a change needs
+two approvals, each for a different thing:
+
+| Layer | Who approves | What it covers |
+|---|---|---|
+| 1. ServiceNow | your change process (CAB, change manager) | the change at a high level: the change request is approved, in **Implement** and inside its planned window |
+| 2. `/pushok` | an approver in the approval channel | the **exact config**: these devices, these lines, this diff and baseline hash |
+
+RUDDER attaches the diff and its hash to the change request before it asks for `/pushok`, and the change
+request number is bound into the approval. `link` mode only writes the diff, validation and result back to the
+ticket and gates nothing. Details: [ServiceNow](SERVICENOW.md).
+
+Importing an inventory from NetBox or Nautobot is an ATLAS feature: see [ATLAS](ATLAS.md).
 
 ## Planned, not built yet
 
@@ -182,10 +221,3 @@ These are agreed and on the plan. None of them works today.
   checked by the validator before the approval.
 - **Validation for PAN-OS and SD-WAN Manager** (they are `skipped` today).
 - **Maybe later: your own check script** as a validation mode, given the configs before and after the change.
-- **ServiceNow.** Optional, in two levels. *Link only*: read the change request and write back the diff,
-  the validation result, the apply result and the close code. *Gate*: the push also needs the change request
-  in Implement and inside its planned window, **plus** `/pushok`. The planned window becomes the scheduled time.
-- **NetBox / Nautobot.** An inventory import in ATLAS, one-time or on demand, with a preview of what would be
-  added, changed or removed. RUDDER keeps reading the inventory from ATLAS.
-- **Self-approval in chat.** Setup prints a note instead of asking. An approver can turn self-approval off with
-  `/selfapprove off` in the approval channel. Turning it back on stays shell-only.

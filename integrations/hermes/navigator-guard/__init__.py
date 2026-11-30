@@ -22,7 +22,7 @@ Hooks
        "/model local". NAVIGATOR's own tools (mcp__navigator__*) pass: they keep LOCAL data on the host.
     4. in a LOCAL session, web_search / web_extract / browser_*: no IPs, MACs, AS numbers, config or log
        lines, or the project's own names
-  pre_gateway_dispatch (rewrites)        a message that is only a formatted /model command (`/model local`,
+  pre_gateway_dispatch (rewrites)        a message that is only a /model or !model command (`/model local`, !model cloud,
                                          *\\/model local*) becomes the real command
 Unreadable settings fail closed: the guard then blocks every tool call and says why.
 """
@@ -368,19 +368,23 @@ def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
     return None
 
 
-_WRAPPED_MODEL_CMD = re.compile(r"^[`*_~\s]*(/model(?:[ \t]+[^`*_~\n]*?)?)[`*_~\s.]*$", re.IGNORECASE)
+_WRAPPED_MODEL_CMD = re.compile(r"^[`*_~\s]*([/!]model(?:[ \t]+[^`*_~\n]*?)?)[`*_~\s.]*$", re.IGNORECASE)
 
 
 def on_gateway_dispatch(event=None, **_kw):
-    """A message that is only a formatted /model command (`/model local`) runs as the real command."""
+    """A message that is only a /model or !model command, any case, maybe formatted (`/model local`,
+    !Model Cloud, *\\/MODEL local*), runs as the real /model command."""
     text = getattr(event, "text", None)
-    if not isinstance(text, str) or text.lstrip().startswith("/"):
+    if not isinstance(text, str):
         return None
     m = _WRAPPED_MODEL_CMD.match(text)
     if not m:
         return None
     cmd = " ".join(m.group(1).split())
-    return {"action": "rewrite", "text": "/model" + cmd[len("/model"):]}
+    new = "/model" + cmd[len("/model"):]
+    if new == text:
+        return None
+    return {"action": "rewrite", "text": new}
 
 
 def register(ctx) -> None:

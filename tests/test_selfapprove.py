@@ -53,7 +53,7 @@ def _open(env, requester="U1", self_approve=True):
 
 def test_default_is_on_and_the_interview_does_not_ask(env):
     out, asked = [], []
-    answers = iter([str(env.tmp), "-", "slack", "default", CHAN, "*", "-", "90", "02:00", "no",
+    answers = iter([str(env.tmp), "-", "slack", "default", CHAN, "*", "-", "-", "90", "02:00", "no",
                     "cloud", "-", "none", "off", "no", "no", "no", "no"])
 
     def ask(p):

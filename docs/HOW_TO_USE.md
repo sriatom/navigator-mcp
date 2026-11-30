@@ -127,7 +127,8 @@ SearXNG; in LOCAL projects only generic questions pass.
 
 - asks for or shows a password (credentials are set on the host: `atlas-interview secret`);
 - approves anything, or asks you for an approval code in the chat;
-- changes a device outside a ticket, or touches PRODUCTION devices;
+- changes a device outside a ticket (PRODUCTION devices too: they get a ticket and your approval
+  like any other, and the approval request flags them);
 - writes a change result itself (only RUDDER reports results).
 
 If you see any of these, stop and tell the admin.

@@ -38,7 +38,7 @@ model is woken at 2 AM. The same code works under any MCP host.
 - If the scheduler was **down** and is more than `LATE_MIN` (10 min) late, it is not applied ("missed").
 - If the notice cannot be sent, the scheduler keeps retrying. Without a notice nothing runs, and after
   `LATE_MIN` the change counts as missed.
-- PRODUCTION refusal, the deny list, one kind of device per ticket: all the same as for manual changes.
+- The deny list, one kind of device per ticket, the PRODUCTION flag in the approval request: all the same as for manual changes.
 
 ## In chat
 

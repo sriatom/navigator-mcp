@@ -139,14 +139,24 @@ class LocalModel:
             r = self._http().post(url + "/chat/completions", json=body)
             r.raise_for_status()
             d = r.json()
-            text = d["choices"][0]["message"]["content"] or ""
+            msg = d["choices"][0]["message"]
+            text = msg["content"] or ""
+            finish = d["choices"][0].get("finish_reason")
         except httpx.HTTPError as e:
             raise ModelError(f"the local model did not answer ({type(e).__name__})") from None
         except (ValueError, KeyError, IndexError, TypeError):
             raise ModelError("the local model's reply was not an OpenAI-style chat completion") from None
         text = re.sub(r"(?s)<think>.*?</think>\s*", "", text).strip()        # reasoning models
+        if not text:
+            # a reasoning model can spend the whole reply thinking (or run out of context): say so, never save ""
+            thought = len(msg.get("reasoning") or msg.get("reasoning_content") or "")
+            used = (d.get("usage") or {}).get("completion_tokens")
+            raise ModelError(f"the local model ({self.cfg['MODEL']}) gave no answer after "
+                             f"{round(time.time() - t0)} s (finish_reason {finish}, {used} tokens"
+                             f"{f', {thought} chars of reasoning' if thought else ''}): give it less to read "
+                             "(search=), or use another model")
         return {"text": text, "seconds": round(time.time() - t0, 1), "model": self.cfg["MODEL"],
-                "usage": d.get("usage") or {}}
+                "usage": d.get("usage") or {}, "finish_reason": finish}
 
 
 def read_files(pdir: Path, files: list[str] | None, limit: int) -> tuple[str, list[str], list[str]]:

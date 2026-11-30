@@ -31,7 +31,7 @@ def test_slack_method_posts_to_the_channel_with_bang_commands(tmp_path):
     assert "`!pushok " in sent[0]["message"] and "`!pushno " in sent[0]["message"] and "/push" not in sent[0]["message"]
     rules = json.loads((tmp_path / h["pending"]).read_text())
     assert rules == {"label": "RUDDER X", "method": "slack", "channel": "C0123ABCDEF", "approvers": "*",
-                     "requester": "U1", "self_approve": True}
+                     "requester": "U1", "self_approve": True, "test_approvers": []}
     assert "Slack C0123ABCDEF" in h["where"]
 
 
@@ -89,7 +89,7 @@ def test_ship_engineer_lab_change_needs_no_pushok(ch, monkeypatch):  # noqa: F81
     assert "approved without /pushok: SHIP engineer Pat (U0123ABCDEF)" in audit
 
 
-@pytest.mark.parametrize("case", ["other person", "not a lab", "scheduled", "no requester"])
+@pytest.mark.parametrize("case", ["other person", "not a lab", "scheduled", "no requester", "production"])
 def test_ship_bypass_only_when_every_rule_holds(ch, monkeypatch, case):  # noqa: F811
     _ship(ch, monkeypatch, labs=() if case == "not a lab" else ("FAB",))
     kw = {"requested_by": "U0123ABCDEF|Pat"}
@@ -101,6 +101,8 @@ def test_ship_bypass_only_when_every_rule_holds(ch, monkeypatch, case):  # noqa:
         import time
         from test_schedule import _iso
         kw["at"] = _iso(time.time() + 300)
+    if case == "production":
+        kw["devices"] = ["PDLEAF1A"]
     st = propose(ch, **kw)
     assert st["state"] == "waiting_approval"
     assert len(list(ch["dir"].iterdir())) == 1                   # a code is waiting for /pushok

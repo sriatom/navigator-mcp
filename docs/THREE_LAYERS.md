@@ -37,7 +37,7 @@ or a change goes through these steps first:
 - **Native adapters** where structured output or a safe commit path matters: Arista eAPI JSON (also over SSH with `| json`), Cisco CLI changes with rollback, Palo Alto XML API commits, SD-WAN Manager reads. Any other netmiko platform can be read through a generic adapter with the same allowlist.
 - **Delegated adapters:** RUDDER calls **existing open-source MCP servers** (pyATS, multivendor CLI and Fortinet today; Meraki, Catalyst Center, ACI, NSO, ISE, Panorama, F5, Check Point, Aruba CX, gNMI as needed), started per call with the credential only in their environment.
 - **Connection method per call:** `via=pyats` or `via=ssh` for one read, `compare` to run two side by side with timing, errors and a diff, `raw` for the device's own text, `debug` for the connection log with credentials removed.
-- **Approval for every change:** a person gets the devices, the diff and a one-time code on Telegram or Slack (or any platform the host has: its own `/pushok` handler calls `rudder-approve`), and answers `/pushok CODE` there. The code is bound to the exact devices, lines and config hash. There is no approve tool a model could call. Scheduled changes are approved in advance and get a 30-second notice with a stop code.
+- **Approval for every change:** a person gets the devices, the diff and a one-time code on Telegram or Slack (or any platform the host has: its own `/pushok` handler calls `rudder-approve`), and answers `/pushok CODE` there. The code is bound to the exact devices, lines and config hash. Only a person approves: no tool lets a model approve. Scheduled changes are approved in advance and get a 30-second notice with a stop code.
 - **One result per ticket:** RUDDER posts the result once to the approval channel and once to the chat thread; results a model types itself are removed by the host plugin. A line the device refused is never dropped silently: the request and the change page show it as `NOT in this change`.
 - **Change pages and retention:** a read-only page per ticket (HTTPS on TCP 8790, the local CA); finished tickets, pages and baseline records are kept 90 days and cleaned up daily at 02:00; the audit log is never trimmed. A ticket cut off by a crash is marked `interrupted` and reported.
 - **No AI model inside:** RUDDER is plain Python.
@@ -52,7 +52,7 @@ or a change goes through these steps first:
 - **Scrambler:** removes secrets (or also IPs, ASNs and names) before anything goes to a public model, and puts the real names back afterwards.
 - **Web research** through self-hosted SearXNG: free, no API key, every query logged.
 - **Model:** NAVIGATOR has none; it uses the host agent's model. The chat model is CLOUD or LOCAL (on Hermes per thread: `/model cloud`, `/model local`; default LOCAL). For a LOCAL project on a cloud model, `local_model` lets a local OpenAI-compatible model (Ollama…) read the files (all of them by default, or only the blocks a `search=` finds) and writes its answer to the project's `OUT/`; the cloud model gets only the file name. NAVIGATOR's own setting is `MODELS.HOST` ([LOCAL_MODELS.md](LOCAL_MODELS.md)).
-- **State:** plain files, no database: tickets and the audit log in RUDDER's state folder, the job's history in its project folder, lessons in one file (../design/STATE_AND_MEMORY.md).
+- **State:** plain files, no database: tickets and the audit log in RUDDER's state folder, the job's history in its project folder, lessons in one file.
 
 ## A real case: pyATS on an SD-WAN edge
 

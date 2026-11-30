@@ -1,15 +1,20 @@
 """Changes: propose -> human /pushok out of band -> apply -> verify -> confirm, or roll back.
 
-propose   checks every line against the deny list, refuses PRODUCTION devices, locks each device,
+propose   checks every line against the deny list, locks each device (PRODUCTION devices too: the
+          out-of-band approval is the control for them, and the request flags them),
           saves the running config as baseline, makes a dry-run diff per device on the device itself,
           binds devices + lines + diffs into one hash, and sends the approval request (code only to
-          the human's channel).
-apply     needs the approval decision for this ticket, re-checks that each device's dry-run diff is
-          unchanged (nothing drifted since the approval), then per device:
-          commit with the switch's rollback timer -> verify -> confirm, or abort (= roll back).
-          Stops at the first device that fails; devices not yet touched stay untouched.
+          the human's channel). lines is one list for every device, or {device: [lines]} when each
+          device needs its own lines (one ticket, one approval for the whole change; decision #166).
+apply     needs the approval decision for this ticket, then in stages (all or nothing, decision #166):
+          1. every device: the dry-run diff is unchanged (nothing drifted since the approval);
+          2. every device: commit with a rollback point (EOS commit timer, Cisco checkpoint, PAN-OS file);
+          3. every device: verify (and validate again when on);
+          4. every device: confirm (and save).
+          A failure in 1-3 rolls back every device already committed; devices not reached stay untouched.
+          Only a failed confirm (rare: the timer ran out) can leave a partial result, reported as such.
 cancel    releases the locks and closes the approval.
-Tickets expire (TTL_MIN, default 30); an expired ticket cannot be applied.
+Tickets expire (TTL_MIN, default 30; or the change's own wait_min); an expired ticket cannot be applied.
 validate  with VALIDATION on (validation.py, decision #158): propose checks the baselines against the
           candidate configs before any approval is asked (a fail blocks the change); apply checks the live
           config again after each commit, inside the rollback timer (a fail rolls the device back).
@@ -127,6 +132,73 @@ def _write(p: Path, text: str) -> None:
     finally:
         os.close(fd)
     os.replace(tmp, p)
+
+
+WAIT_MIN_RANGE = (5, 1440)
+
+
+def _wait_min(wait_min, at) -> int | None:
+    """A change's own approval wait in minutes (5-1440), or None for APPROVAL.TTL_MIN."""
+    if wait_min in (None, "", 0):
+        return None
+    try:
+        w = int(wait_min)
+    except (TypeError, ValueError):
+        raise RudderError("wait_min: minutes, a whole number, e.g. 60") from None
+    lo, hi = WAIT_MIN_RANGE
+    if not lo <= w <= hi:
+        raise RudderError(f"wait_min: between {lo} and {hi} minutes")
+    if at:
+        raise RudderError("wait_min is for a change applied after approval; a scheduled change (at) "
+                          "waits until its time")
+    return w
+
+
+def _split_lines(devices: list[str] | None, lines) -> tuple[list[str], dict[str, list[str]] | None]:
+    """lines as the tool takes it -> (devices, per-device lines or None).
+    A list = the same lines on every device. A dict {device: [lines]} = each device its own lines; its keys
+    are the devices (devices may then be left out; if given, it must name the same devices)."""
+    if isinstance(lines, dict):
+        per: dict[str, list[str]] = {}
+        for k, v in lines.items():
+            name = str(k).strip()
+            if not name:
+                raise RudderError("lines: a device name is empty")
+            if isinstance(v, str) or not isinstance(v, (list, tuple)):
+                raise RudderError(f"lines[{name!r}]: a list of configuration lines")
+            if name.upper() in {x.upper() for x in per}:
+                raise RudderError(f"lines: {name} is named twice")
+            per[name] = [str(x) for x in v]
+        if not per:
+            raise RudderError("no configuration lines")
+        if devices:
+            want, have = {d.upper() for d in devices}, {k.upper() for k in per}
+            if len(want) != len(devices):
+                raise RudderError("devices: a device is named twice")
+            if want != have:
+                extra, miss = sorted(have - want), sorted(want - have)
+                raise RudderError("lines per device must name exactly the devices of the change"
+                                  + (f"; no lines for: {', '.join(miss)}" if miss else "")
+                                  + (f"; not in devices: {', '.join(extra)}" if extra else ""))
+            order = {d.upper(): i for i, d in enumerate(devices)}
+            per = dict(sorted(per.items(), key=lambda kv: order[kv[0].upper()]))
+        return list(devices or per), per
+    if isinstance(lines, str):
+        raise RudderError("lines: a list of configuration lines (or {device: [lines]}), not one string")
+    return list(devices or []), None
+
+
+def _dev_lines(t: dict, d: dict) -> list[str]:
+    """The lines a device of a ticket gets: its own (per-device ticket) or the ticket's shared list."""
+    return d["lines"] if d.get("lines") is not None else t["lines"]
+
+
+def _timer_sec(timer: str) -> int:
+    try:
+        h, m, s = (int(x) for x in str(timer).split(":"))
+        return h * 3600 + m * 60 + s
+    except ValueError:
+        return 300
 
 
 class Changes:
@@ -321,7 +393,8 @@ class Changes:
                     f"before, you get a notice with a code to stop it; no answer = it runs.\n"
                     f"(The bot's reply may say 'will run now': it runs at the time above.)")
         else:
-            when = f"Expires in {self.ttl // 60} min. Approving lets the agent apply exactly this change."
+            when = (f"Expires in {t.get('wait_min') or self.ttl // 60} min. "
+                    f"Approving lets the agent apply exactly this change.")
         by = f"{_name(t['requested_by'])} via {self.s.consumer}" if t.get("requested_by") else self.s.consumer
         ref = "".join(f"\n{k}: {t[f]}" for k, f in (("Ticket ID", "ticket_id"), ("Project", "project")) if t.get(f))
         sn = t.get("servicenow") or {}
@@ -336,8 +409,14 @@ class Changes:
         if t.get("left_out"):
             left = ("\n⚠️ NOT in this change (the device refused these lines in an earlier proposal):\n"
                     + "\n".join(f"  {x['line']}  ({x['why'][:120]})" for x in t["left_out"]))
-        return (f"🔐 Change {t['id']} needs approval\nRequested by {by}{ref}\n{t['description']}\n"
-                f"Devices: {', '.join(d['device'] for d in t['devices'])}\n"
+        prod = (f"⚠️ PRODUCTION device(s): {', '.join(t['production'])}\n" if t.get("production") else "")
+        n_dev = len(t["devices"])
+        how = ""
+        if n_dev > 1:
+            how = (f" ({n_dev}, " + ("each with its own lines" if isinstance(t["lines"], dict) else "the same lines")
+                   + "; one approval for all, applied all or nothing)")
+        return (f"🔐 Change {t['id']} needs approval\nRequested by {by}{ref}\n{t['description']}\n{prod}"
+                f"Devices: {', '.join(d['device'] for d in t['devices'])}{how}\n"
                 f"Diff:\n{diffs}{left}"
                 + (f"\n{validation.line(t['validation'])}" if t.get("validation") else "")
                 + f"{page}\n\n"
@@ -556,11 +635,14 @@ class Changes:
         return out
 
     # ------------------------------------------------------------------ propose
-    def propose(self, inventory: str, devices: list[str], lines: list[str], description: str,
+    def propose(self, inventory: str, devices: list[str] | None, lines: list[str] | dict[str, list[str]],
+                description: str,
                 verify_commands: list[str] | None = None, expect: dict[str, list[str]] | None = None,
                 save: bool = False, at: str | None = None, timezone: str | None = None,
                 notice_sec: int | None = None, reply_to: str | None = None, requested_by: str | None = None,
-                project: str | None = None, ticket_id: str | None = None) -> dict:
+                project: str | None = None, ticket_id: str | None = None,
+                wait_min: int | None = None) -> dict:
+        devices, per = _split_lines(devices, lines)
         if not devices:
             raise RudderError("name the devices to change")
         ok = getattr(self.channel, "reply_ok", None)
@@ -568,14 +650,19 @@ class Changes:
         who = _person(requested_by)
         if ticket_id and not TICKET_ID_RE.match(str(ticket_id)):
             raise RudderError("ticket_id: letters, digits and . _ - only (up to 40), e.g. CHG0012345")
+        wait = _wait_min(wait_min, at)
         gate, at, timezone = self._sn_gate_open(ticket_id, at, timezone)
+        if wait and gate and not gate["emergency"]:
+            raise RudderError(f"wait_min: with the ServiceNow gate the change waits until the end of the "
+                              f"planned window of {gate['number']}; leave wait_min out")
         sc = self._schedule_for(at, timezone, notice_sec) if at else None
         if gate and not gate["emergency"] and sc:
             start, end = gate["window"]
             if not start <= sc["at"] <= end:
                 raise RudderError(f"ServiceNow gate: {sc['at_text']} is outside the planned window of "
                                   f"{gate['number']} ({servicenow._fmt(start)} - {servicenow._fmt(end)} UTC)")
-        self._check_lines(lines, [])                      # not empty; the real check needs the platform
+        for ls in (per.values() if per else [lines]):
+            self._check_lines(ls, [])                     # not empty; the real check needs the platform
         try:
             recs = self.atlas.records(inventory, names=devices)
         except AtlasError as e:
@@ -597,15 +684,24 @@ class Changes:
         if len(kinds) > 1:
             raise RudderError(f"one change ticket holds one kind of device (the lines are platform syntax); "
                               f"these need {', '.join(sorted(kinds))}: propose them separately")
+        deny = None
         if kinds == {"native:panos-api"}:
             from navigator_packs.paloalto.writer import DENY as PANOS_DENY
-            lines = self._check_lines(lines, PANOS_DENY)
+            deny = PANOS_DENY
+        if per:                                   # keyed by the inventory's own device names
+            per = {found[k.upper()]["DEVICE_NAME"]: self._check_lines(v, deny) for k, v in per.items()}
+            lines = per
         else:
-            lines = self._check_lines(lines)
+            lines = self._check_lines(lines, deny)
+
+        def lines_of(name: str) -> list[str]:
+            return per[found[name.upper()]["DEVICE_NAME"]] if per else lines
+
+        flat = [x for v in per.values() for x in v] if per else lines
         tid = time.strftime("C%Y%m%d-") + secrets.token_hex(3)
         session = f"rudder-{tid.lower()}"
         t = {"id": tid, "consumer": self.s.consumer, "inventory": inventory, "description": description,
-             "created": _now(), "expires": _now() + self.ttl, "state": "proposing", "session": session,
+             "created": _now(), "expires": _now() + (wait * 60 if wait else self.ttl), "state": "proposing", "session": session,
              "lines": lines, "verify_commands": verify_commands or [], "expect": expect or {},
              "save": bool(save), "devices": [], "approval": {}, "log": [],
              "web_token": secrets.token_urlsafe(24)}            # the unguessable part of the page link
@@ -617,6 +713,8 @@ class Changes:
             t["project"] = str(project)[:100]
         if ticket_id:
             t["ticket_id"] = str(ticket_id)
+        if wait:
+            t["wait_min"] = wait
         if sc:
             t["schedule"] = sc
             t["expires"] = self._sched_expires(sc)
@@ -634,9 +732,8 @@ class Changes:
             for name in devices:
                 dev = found[name.upper()]
                 cur = dev["DEVICE_NAME"]
-                if dev.get("PRODUCTION") and not self.s.allow_production:
-                    raise RudderError(f"{dev['DEVICE_NAME']} is PRODUCTION; changes to production devices are "
-                                      f"refused (ALLOW_PRODUCTION is off)")
+                if dev.get("PRODUCTION"):            # not refused: the approval request flags it
+                    t.setdefault("production", []).append(dev["DEVICE_NAME"])
                 plat = self.atlas.platform(dev.get("OS"))
                 writer, why = adapters.choose_writer(plat, dev, self.s, self.factories)
                 if writer is None:
@@ -648,13 +745,14 @@ class Changes:
                 self._lock(dev["DEVICE_NAME"], tid)
                 locked.append(dev["DEVICE_NAME"])
                 cred = self.atlas.credential(dev["CREDENTIAL"])
+                dl = lines_of(name)
                 try:
                     baseline = writer.running_config(dev, cred)
-                    diff = writer.dry_run(dev, cred, lines, session + "-dry")
+                    diff = writer.dry_run(dev, cred, dl, session + "-dry")
                     if val_on:
                         before_cfg[dev["DEVICE_NAME"]] = baseline
                         plat_ids[dev["DEVICE_NAME"]] = plat["ID"]
-                        after_cfg[dev["DEVICE_NAME"]] = self._candidate(writer, dev, cred, lines, session)
+                        after_cfg[dev["DEVICE_NAME"]] = self._candidate(writer, dev, cred, dl, session)
                 finally:
                     cred.clear()
                 if not re.search(r"^[+~-]", diff, re.M):
@@ -662,6 +760,8 @@ class Changes:
                 t["devices"].append({"device": dev["DEVICE_NAME"], "platform": plat["ID"], "adapter": writer.name,
                                      "baseline_sha": hashlib.sha256(baseline.encode()).hexdigest(),
                                      "diff": diff, "state": "pending"})
+                if per:
+                    t["devices"][-1]["lines"] = dl
                 run = Run(self.s.records_path, {"consumer": self.s.consumer, "ticket": tid, "kind": "baseline"})
                 run.save(dev["DEVICE_NAME"], [{"command": "show running-config", "format": "text",
                                                "output": baseline, "ok": True, "error": None}])
@@ -674,7 +774,7 @@ class Changes:
                     p.unlink(missing_ok=True)
             msg = str(e)
             if isinstance(e, adapters.DeviceError) and REFUSED_LINE_RE.search(msg):
-                self._refused_note(devices, lines, msg)
+                self._refused_note([cur] if per and cur else devices, lines_of(cur) if per and cur else flat, msg)
                 return self._refused_failure(t, devices, cur, msg)
             raise RudderError(msg) from None
         if val_on:
@@ -683,7 +783,8 @@ class Changes:
                 t["validation"] = v
                 if v["status"] == "fail":
                     return self._validation_failure(t, v)
-        left = self._left_out(devices, lines)
+        left = ([x for name in devices for x in self._left_out([name], lines_of(name))] if per
+                else self._left_out(devices, lines))
         if left:
             t["left_out"] = left
         t["hash"] = self._hash(t)
@@ -721,10 +822,10 @@ class Changes:
 
     def _ship_bypass(self, t: dict, who: dict) -> bool:
         """APPROVAL.SHIP_ENGINEERS: user IDs (filled by the MCP host, never the model) whose changes run
-        without /pushok, only in lab inventories (LAB_INVENTORIES), never scheduled, never PRODUCTION
-        (refused earlier anyway). Everything is still a ticket: audited, reported, searchable."""
+        without /pushok, only in lab inventories (LAB_INVENTORIES), never scheduled, never on a PRODUCTION
+        device (that always needs /pushok). Everything is still a ticket: audited, reported, searchable."""
         ids = {str(x).strip() for x in ((self.s.approval or {}).get("SHIP_ENGINEERS") or []) if str(x).strip()}
-        return bool(ids and who.get("id") in ids and not t.get("schedule")
+        return bool(ids and who.get("id") in ids and not t.get("schedule") and not t.get("production")
                     and inv_key(t["inventory"]) in set(self.s.lab_inventories))
 
     def reschedule(self, tid: str, at: str, timezone: str | None = None, notice_sec: int | None = None) -> dict:
@@ -763,7 +864,8 @@ class Changes:
     @staticmethod
     def _hash(t: dict) -> str:
         body = {"inventory": t["inventory"], "lines": t["lines"],
-                "devices": [(d["device"], d["baseline_sha"], d["diff"]) for d in t["devices"]],
+                "devices": [(d["device"], d["baseline_sha"], d["diff"])
+                            + ((d["lines"],) if d.get("lines") is not None else ()) for d in t["devices"]],
                 "verify": t["verify_commands"], "expect": t["expect"], "save": t["save"]}
         if t.get("schedule"):
             body["at"] = round(t["schedule"]["at"])
@@ -808,7 +910,9 @@ class Changes:
                "interrupted": "The apply was cut off (RUDDER stopped). Tell the user to check the devices marked "
                               "check_device; nothing is retried. Propose again if still needed.",
                "applied": "Applied and verified.",
-               "failed": "Failed; see devices and log (rolled back where possible).",
+               "failed": "Failed; see devices and log. Devices already committed were rolled back (all or "
+                         "nothing); a device marked applied, check_device, rollback_by_timer or "
+                         "needs_manual_rollback needs the user's attention.",
                "rejected": "Rejected by the user. Nothing was changed.",
                "expired": "Expired before it was applied. Nothing was changed; propose again if still needed.",
                "cancelled": "Cancelled. Nothing was changed."}.get(t["state"], "")
@@ -819,15 +923,20 @@ class Changes:
                      f"To move it: change_schedule; to drop it: change_cancel.")
         out = {"ticket": tid, "state": t["state"], "description": t["description"], "inventory": t["inventory"],
                "expires_in_min": max(0, round((t["expires"] - _now()) / 60)) if t["state"] in OPEN_STATES else None,
-               "devices": [{k: d.get(k) for k in ("device", "platform", "adapter", "state", "diff", "error",
+               "devices": [{k: d.get(k) for k in ("device", "platform", "adapter", "state", "lines", "diff", "error",
                                                    "checkpoint", "manual_rollback") if d.get(k) is not None}
                            for d in t["devices"]],
                "lines": t["lines"], "save": t["save"], "verify_commands": t["verify_commands"],
                "log": t["log"][-20:], "next": nxt,
                "created": time.strftime("%Y-%m-%d %H:%M", time.localtime(t["created"]))}
-        for k in ("ticket_id", "project", "decided_by"):
+        for k in ("ticket_id", "project", "decided_by", "result"):
             if t.get(k):
                 out[k] = t[k]
+        if t.get("result") == "partial":
+            out["attention"] = True
+            out["next"] = ("PARTIAL: some devices kept the change and others did not (a confirm failed after "
+                           "every device had verified). Tell the user which devices are in which state; nothing "
+                           "is retried.")
         if t.get("validation"):
             out["validation"] = {k: t["validation"][k] for k in ("validator", "status", "summary", "details")}
         if t.get("servicenow"):
@@ -977,18 +1086,12 @@ class Changes:
             self.channel.close(t["approval"])            # an approval is used once
             self._save(t)
             self._audit(t, "apply started" + (" (scheduler)" if by_scheduler else ""))
-        failed = False
-        for d in t["devices"]:
-            if failed:
-                d["state"] = "not_touched"
-                continue
-            try:
-                self._apply_one(t, d)
-            except (RudderError, AtlasError, adapters.DeviceError) as e:
-                d["error"] = str(e)
-                failed = True
-            self._save(t)
-        t["state"] = "failed" if failed else "applied"
+        result = self._apply_all(t)
+        t["result"] = result
+        t["state"] = "applied" if result == "applied" else "failed"
+        if result in ("partial", "applied_not_saved") or any(
+                d.get("state") in ("rollback_by_timer", "needs_manual_rollback") for d in t["devices"]):
+            t["attention"] = True
         self._unlock(t)
         self._save(t)
         self._audit(t, t["state"] + " " + ", ".join(f"{d['device']}={d['state']}" for d in t["devices"]))
@@ -1031,7 +1134,97 @@ class Changes:
     def _log(self, t, d, msg):
         t["log"].append(f"{time.strftime('%H:%M:%S')} {d['device']}: {msg}")
 
-    def _apply_one(self, t: dict, d: dict) -> None:
+    # ------------------------------------------------------------------ apply, in stages (decision #166)
+    def _apply_all(self, t: dict) -> str:
+        """All or nothing across the ticket's devices:
+        1. check every device for drift, 2. commit every device with its rollback point, 3. verify every
+        device, 4. confirm every device. A failure in 1-3 rolls back every device already committed and
+        leaves the others untouched. Verifying only after every device is committed also lets checks that
+        need both ends (an OSPF or BGP neighbour) pass. Returns applied / none_kept / partial /
+        applied_not_saved."""
+        devs = t["devices"]
+        ctx: dict[str, dict] = {}
+        committed: list[dict] = []
+        failing: dict | None = None
+        note = ""
+        started = None
+        try:
+            try:
+                for d in devs:                                     # 1. drift
+                    failing = d
+                    ctx[d["device"]] = c = self._open_dev(t, d)
+                    now = c["writer"].dry_run(c["dev"], c["cred"], _dev_lines(t, d), t["session"] + "-chk")
+                    if now != d["diff"]:
+                        d["state"] = "drifted"
+                        raise RudderError(f"{d['device']}: the device changed since the approval (the diff is "
+                                          f"different now); nothing applied. Propose again.")
+                for d in devs:                                     # 2. commit
+                    failing = d
+                    self._commit(t, d, ctx[d["device"]])
+                    committed.append(d)
+                    started = started or time.monotonic()
+                for d in devs:                                     # 3. verify
+                    failing = d
+                    ok, why = self._verify_one(t, d, ctx[d["device"]])
+                    if not ok:
+                        note = f"verify failed ({why})"
+                        raise RudderError(f"{d['device']}: {note}; rolled back")
+                timed = [d for d in committed if getattr(ctx[d["device"]]["writer"], "timer_rollback", True)]
+                budget = _timer_sec(self.s.commit_timer) - 20
+                if timed and started and time.monotonic() - started > budget:
+                    failing = None
+                    raise RudderError(f"the change took longer than the {self.s.commit_timer} rollback timer "
+                                      f"allows before every device could be confirmed; rolled back")
+            except (RudderError, AtlasError, adapters.DeviceError) as e:
+                if failing is not None:
+                    failing["error"] = str(e)
+                    if failing.get("state") == "applying":
+                        failing["state"] = "failed"            # the writer refused (and cleaned up itself)
+                        self._log(t, failing, f"apply failed: {e}")
+                for d in reversed(committed):
+                    why = ((note or f"error after commit ({getattr(e, 'kind', 'error')})") if d is failing else
+                           f"{failing['device']} failed" if failing is not None else "out of rollback-timer time")
+                    self._rollback_dev(t, d, ctx[d["device"]], why)
+                for d in devs:
+                    if d.get("state") == "pending":
+                        d["state"] = "not_touched"
+                if len(devs) > 1 and failing is not None:
+                    others = sum(1 for d in committed if d is not failing)
+                    t["log"].append(f"{time.strftime('%H:%M:%S')} stopped at {failing['device']}: "
+                                    f"{others} other device(s) rolled back, nothing kept (all or nothing)")
+                self._save(t)
+                return "none_kept"
+            for i, d in enumerate(devs):                           # 4. confirm
+                c = ctx[d["device"]]
+                try:
+                    c["writer"].confirm(c["dev"], c["cred"], t["session"])
+                except adapters.DeviceError as e:
+                    d["error"] = f"confirm failed: {e}"
+                    self._rollback_dev(t, d, c, f"confirm failed ({e.kind})")
+                    for d2 in devs[i + 1:]:
+                        self._rollback_dev(t, d2, ctx[d2["device"]], f"{d['device']} could not be confirmed")
+                    self._save(t)
+                    return "partial" if i else "none_kept"
+                d["state"] = "applied"
+                self._log(t, d, "verified and confirmed")
+                self._save(t)
+            unsaved = False
+            if t["save"]:
+                for d in devs:
+                    c = ctx[d["device"]]
+                    try:
+                        c["writer"].save(c["dev"], c["cred"])
+                        self._log(t, d, "saved to startup-config")
+                    except adapters.DeviceError as e:
+                        d["error"] = f"applied, but saving to startup failed: {e}"
+                        self._log(t, d, d["error"])
+                        unsaved = True
+            return "applied_not_saved" if unsaved else "applied"
+        finally:
+            for c in ctx.values():
+                c["cred"].clear()
+
+    def _open_dev(self, t: dict, d: dict) -> dict:
         dev = next(iter(self.atlas.records(t["inventory"], names=[d["device"]])), None)
         if dev is None:
             raise RudderError(f"{d['device']} is no longer in {t['inventory']}")
@@ -1039,79 +1232,67 @@ class Changes:
         writer, why = adapters.choose_writer(plat, dev, self.s, self.factories)
         if writer is None:
             raise RudderError(why)
-        cred = self.atlas.credential(dev["CREDENTIAL"])
+        return {"dev": dev, "plat": plat, "writer": writer, "cred": self.atlas.credential(dev["CREDENTIAL"])}
+
+    def _commit(self, t: dict, d: dict, c: dict) -> None:
+        writer, dev, cred = c["writer"], c["dev"], c["cred"]
+        c["post"] = validation.post_push(self.s) and hasattr(writer, "candidate_config")
+        c["pre"] = writer.running_config(dev, cred) if c["post"] else None
+        timer = getattr(writer, "timer_rollback", True)
+        if not timer:
+            d["checkpoint"] = writer.checkpoint_name(t["session"])
+            d["manual_rollback"] = writer.manual_rollback(t["session"])
+        d["state"] = "applying"
+        self._save(t)
+        writer.apply(dev, cred, _dev_lines(t, d), t["session"], self.s.commit_timer)
+        d["state"] = "committed_pending_confirm"
+        self._log(t, d, f"committed with rollback timer {self.s.commit_timer}" if timer else
+                  f"committed; rollback point {d['checkpoint']} kept until verified")
+        self._save(t)
+
+    def _verify_one(self, t: dict, d: dict, c: dict) -> tuple[bool, str]:
+        writer, dev, cred, plat = c["writer"], c["dev"], c["cred"], c["plat"]
+        ok, why = self._verify(t, d, dev, plat, writer, cred)
+        if ok and c.get("post"):
+            r = validation.run(self.s, "after", {d["device"]: c["pre"]},
+                               {d["device"]: writer.running_config(dev, cred)}, {d["device"]: plat["ID"]},
+                               [d["device"]], f"{t['id']}-{d['device']}")
+            if r:
+                d["validation"] = {"device": d["device"], **r}
+                self._log(t, d, validation.line(r))
+                if r["status"] == "fail":
+                    ok, why = False, f"validation after the push: {r['summary']}"
+        return ok, why
+
+    def _rollback_dev(self, t: dict, d: dict, c: dict, why: str) -> None:
+        """Roll back one committed (not yet confirmed) device; never raises."""
+        writer, dev, cred = c["writer"], c["dev"], c["cred"]
         try:
-            now = writer.dry_run(dev, cred, t["lines"], t["session"] + "-chk")
-            if now != d["diff"]:
-                d["state"] = "drifted"
-                raise RudderError(f"{d['device']}: the device changed since the approval (the diff is "
-                                  f"different now); nothing applied. Propose again.")
-            post = validation.post_push(self.s) and hasattr(writer, "candidate_config")
-            pre_running = writer.running_config(dev, cred) if post else None
-            timer = getattr(writer, "timer_rollback", True)
-            if not timer:
-                d["checkpoint"] = writer.checkpoint_name(t["session"])
-                d["manual_rollback"] = writer.manual_rollback(t["session"])
-            d["state"] = "applying"
-            self._save(t)
-            writer.apply(dev, cred, t["lines"], t["session"], self.s.commit_timer)
-            d["state"] = "committed_pending_confirm"
-            self._log(t, d, f"committed with rollback timer {self.s.commit_timer}" if timer else
-                      f"committed; rollback point {d['checkpoint']} kept until verified")
-            ok, why = self._verify(t, d, dev, plat, writer, cred)
-            if ok and post:
-                r = validation.run(self.s, "after", {d["device"]: pre_running},
-                                   {d["device"]: writer.running_config(dev, cred)}, {d["device"]: plat["ID"]},
-                                   [d["device"]], f"{t['id']}-{d['device']}")
-                if r:
-                    d["validation"] = {"device": d["device"], **r}
-                    self._log(t, d, validation.line(r))
-                    if r["status"] == "fail":
-                        ok, why = False, f"validation after the push: {r['summary']}"
-            if not ok:
-                writer.abort(dev, cred, t["session"])
-                d["state"] = "rolled_back"
-                self._log(t, d, f"verify failed ({why}); rolled back")
-                raise RudderError(f"{d['device']}: verify failed ({why}); rolled back")
-            writer.confirm(dev, cred, t["session"])
-            d["state"] = "applied"
-            self._log(t, d, "verified and confirmed")
-            if t["save"]:
-                writer.save(dev, cred)
-                self._log(t, d, "saved to startup-config")
-        except adapters.DeviceError as e:
-            if d["state"] == "committed_pending_confirm":
-                try:
-                    writer.abort(dev, cred, t["session"])
-                    d["state"] = "rolled_back"
-                    self._log(t, d, f"error after commit ({e.kind}); rolled back")
-                except adapters.DeviceError:
-                    if getattr(writer, "timer_rollback", True):
-                        d["state"] = "rollback_by_timer"
-                        self._log(t, d, f"error after commit and the abort failed; the switch rolls back "
-                                        f"by itself when the {self.s.commit_timer} timer runs out")
-                    else:
-                        d["state"] = "needs_manual_rollback"
-                        self._log(t, d, f"error after commit and the rollback failed; roll back by hand on "
-                                        f"the device: {d.get('manual_rollback')}")
-            elif d["state"] == "applying":
-                d["state"] = "failed"                  # the writer refused or rolled back by itself
-                self._log(t, d, f"apply failed: {e}")
-            raise
-        finally:
-            cred.clear()
+            writer.abort(dev, cred, t["session"])
+            d["state"] = "rolled_back"
+            self._log(t, d, f"{why}; rolled back")
+        except adapters.DeviceError:
+            if getattr(writer, "timer_rollback", True):
+                d["state"] = "rollback_by_timer"
+                self._log(t, d, f"{why}; the abort failed: the switch rolls back by itself when the "
+                                f"{self.s.commit_timer} timer runs out")
+            else:
+                d["state"] = "needs_manual_rollback"
+                self._log(t, d, f"{why}; the rollback failed: roll back by hand on the device: "
+                                f"{d.get('manual_rollback')}")
+        self._save(t)
 
     def _verify(self, t, d, dev, plat, writer, cred) -> tuple[bool, str]:
         # 1. the change is fully in place: the same lines now change nothing. If the device will not
         #    open a second session while the commit timer runs, check the running config instead.
         try:
-            rest = writer.dry_run(dev, cred, t["lines"], t["session"] + "-ver")
+            rest = writer.dry_run(dev, cred, _dev_lines(t, d), t["session"] + "-ver")
             if re.search(r"^[+-]", rest, re.M):
                 return False, "the running config does not hold all the lines"
         except adapters.DeviceError:
             running = writer.running_config(dev, cred)
             have = {ln.strip() for ln in running.splitlines()}
-            missing = [ln.strip() for ln in t["lines"]
+            missing = [ln.strip() for ln in _dev_lines(t, d)
                        if not ln.strip().lower().startswith("no ") and ln.strip() not in have]
             if missing:
                 return False, f"not in the running config: {'; '.join(missing[:3])}"

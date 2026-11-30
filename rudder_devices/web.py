@@ -157,7 +157,14 @@ class Pages:
                        + _diff_html(d.get("diff", ""))
                        + (f"<p class='bad'>{_e(mask(d['error']))}</p>" if d.get("error") else "")
                        for d in t.get("devices", []))
-        lines = _e(mask("\n".join(t.get("lines", []))))
+        per = t.get("lines") if isinstance(t.get("lines"), dict) else None
+        if per:                                    # each device its own lines (one approval for all)
+            lines = _e(mask("\n\n".join(f"[{dev}]\n" + "\n".join(ls) for dev, ls in per.items())))
+        else:
+            lines = _e(mask("\n".join(t.get("lines", []))))
+        if t.get("result") == "partial":
+            nxt += ("<p class='bad'><b>PARTIAL:</b> a confirm failed after every device had verified; some "
+                    "devices kept the change. See each device's state below.</p>")
         if t.get("left_out"):
             lines += ("</pre><p class='bad'>NOT in this change (the device refused these lines in an earlier "
                       "proposal):</p><pre>" + _e(mask("\n".join(f"{x.get('line')}  ({x.get('why', '')[:160]})"
@@ -172,7 +179,7 @@ class Pages:
                 f"<title>Change {_e(t['id'])}</title><style>{STYLE}</style></head><body><main>"
                 f"<h1>Change {_e(t['id'])}</h1><p class='mut'>{_e(t.get('description'))}</p>"
                 f"<div class='box'>{nxt}</div><h2>Ticket</h2><table>{table}</table>"
-                f"<h2>Configuration lines</h2><pre>{lines}</pre>{devs}{verify}"
+                f"<h2>Configuration lines{' per device' if per else ''}</h2><pre>{lines}</pre>{devs}{verify}"
                 f"<h2>Progress</h2><pre>{chr(10).join(progress) or 'nothing yet'}</pre>"
                 f"<p class='mut'>Read-only. Secret-looking values are masked. "
                 f"{'This page refreshes every 10 s.' if refresh else ''}</p></main></body></html>")

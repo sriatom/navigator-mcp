@@ -26,6 +26,8 @@ INSTRUCTIONS = """RUDDER: one front door to network devices. Layer 2 of ATLAS / 
 - Changes: change_propose -> the user approves with /pushok on their approval channel (Telegram),
   outside this chat -> change_apply. Never ask the user for the approval code, never try to
   approve yourself, and never change a device by any other means.
+- One change = one ticket, also across several devices: give lines as {device: [lines]} when each
+  device needs its own lines. Split it into a ticket per device only when the user asks for that.
 - Scheduled changes ("apply at 2 AM"): change_propose with `at` (or change_schedule on an open
   ticket). The user approves in advance; RUDDER's scheduler applies it at that time after a short
   notice the user can stop with /pushno. Never call change_apply on a scheduled ticket."""
@@ -88,20 +90,32 @@ def _c() -> Changes:
 
 
 @mcp.tool()
-def change_propose(inventory: str, devices: list[str], lines: list[str], description: str,
+def change_propose(inventory: str, devices: list[str], lines: list[str] | dict[str, list[str]], description: str,
                    verify_commands: list[str] | None = None, expect: dict[str, list[str]] | None = None,
                    save: bool = False, at: str | None = None, timezone: str | None = None,
                    notice_sec: int | None = None, reply_to: str | None = None, requested_by: str | None = None,
-                   project: str | None = None, ticket_id: str | None = None) -> dict:
+                   project: str | None = None, ticket_id: str | None = None,
+                   wait_min: int | None = None) -> dict:
     """Propose a configuration change. Nothing is changed yet.
 
-    lines: configuration lines in the platform's own syntax. One ticket holds one kind of device.
+    ONE ticket per change by default, not one per device: a change across several devices (e.g. OSPF on a
+    spine and its leaves) is one ticket and one approval. Use a ticket per device only when the user asks
+    for that (call change_propose once per device). lines:
+      - a list: the same lines on every device in devices;
+      - {device: [lines]}: each device its own lines (router-ids, interfaces...), e.g.
+        {"QASPINE1": ["router ospf 1", "router-id 10.0.0.1"], "QALEAF1A": ["router ospf 1", "router-id 10.0.0.11"]};
+        the keys must be exactly the devices.
+    Applied all or nothing: every device is checked for drift, then committed with its rollback point, then
+    verified, then confirmed; if any device fails before the confirm, every device already committed is
+    rolled back. One ticket holds one kind of device (the lines are platform syntax).
+    lines are in the platform's own syntax:
       Arista EOS: config-mode lines, e.g. ["interface Loopback10", "description test"].
       Cisco IOS / IOS-XE / NX-OS: as in show running-config, children indented under their parent,
         e.g. ["interface Loopback10", " description test"]. Full command words, no abbreviations.
       PAN-OS: configure-mode "set" / "delete" lines only, e.g.
         ["set address h-10.1.1.1 ip-netmask 10.1.1.1/32"]. The firewall must have no uncommitted changes.
-    RUDDER checks the lines (some are never allowed), refuses PRODUCTION devices, locks the devices,
+    RUDDER checks the lines (some are never allowed), locks the devices (PRODUCTION devices too;
+    the approval request flags them: never refuse a change because a device is production),
     makes a dry-run diff per device (EOS and PAN-OS on the device; Cisco computed from the running
     config) and sends an approval request with a one-time code to the user's approval channel
     (Telegram). The code never comes back here: never ask the user for it.
@@ -116,9 +130,11 @@ def change_propose(inventory: str, devices: list[str], lines: list[str], descrip
       Never fill them yourself.
     project, ticket_id: the project this belongs to and its outside ticket (ServiceNow, Remedy...), if any.
       With the ServiceNow gate on, ticket_id must be the change request (CHG...); RUDDER checks it itself.
-      Never say a change request is approved or in Implement: RUDDER reads ServiceNow, not your words."""
+      Never say a change request is approved or in Implement: RUDDER reads ServiceNow, not your words.
+    wait_min: how long this change waits for approval, only when the user says so ("wait 1 hour for
+      approval" -> 60); 5-1440. Left out: APPROVAL.TTL_MIN (default 30). Not with `at` or the ServiceNow gate."""
     return _call(_c().propose, inventory, devices, lines, description, verify_commands, expect, save,
-                 at, timezone, notice_sec, reply_to, requested_by, project, ticket_id)
+                 at, timezone, notice_sec, reply_to, requested_by, project, ticket_id, wait_min)
 
 
 @mcp.tool()
@@ -138,9 +154,10 @@ def change_status(ticket: str) -> dict:
 
 @mcp.tool()
 def change_apply(ticket: str) -> dict:
-    """Apply an APPROVED change: per device, check nothing drifted, commit (EOS: with the switch's
-    rollback timer; Cisco: after a checkpoint; PAN-OS: API commit after saving a rollback file),
-    verify, then confirm; on a failed verify roll back. Stops at the first failing device. Refused
+    """Apply an APPROVED change, all or nothing across its devices: check every device for drift, commit
+    every device (EOS: with the switch's rollback timer; Cisco: after a checkpoint; PAN-OS: API commit after
+    saving a rollback file), verify every device, then confirm every device. If any device fails before the
+    confirm, every device already committed is rolled back and the rest are not touched. Refused
     unless the user approved this exact ticket out of band. Refused for scheduled tickets: the
     scheduler applies those."""
     return _call(_c().apply, ticket)

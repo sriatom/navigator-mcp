@@ -146,10 +146,7 @@ def test_link_failed_apply_closes_unsuccessful(sn, monkeypatch):
     st = propose(x, ticket_id="CHG0030001")
     _decide(x)
 
-    def boom(t, d):
-        d["state"] = "rolled_back"
-        raise RudderError("verify failed")
-    monkeypatch.setattr(x["c"], "_apply_one", boom)
+    monkeypatch.setattr(x["c"], "_verify_one", lambda t, d, c: (False, "forced"))   # verify fails: rolled back
     done = x["c"].apply(st["ticket"])
     last = x["fake"].patches[-1][2]
     assert done["state"] == "failed" and last["close_code"] == "unsuccessful" and "FAILED" in last["work_notes"]

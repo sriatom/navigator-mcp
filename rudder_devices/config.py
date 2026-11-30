@@ -42,7 +42,6 @@ class Settings:
     state_path: Path = Path("~/.rudder").expanduser()     # tickets, locks, audit log
     approval: dict | None = None    # APPROVAL section (channel, profiles, ttl)
     commit_timer: str = "00:05:00"  # the switch rolls a change back by itself if not confirmed in time
-    allow_production: bool = False  # PRODUCTION devices are refused unless this is true
     deny_lines: tuple = ()          # extra config-line patterns to refuse (regex), on top of the built-in ones
     delegated: dict | None = None   # DELEGATED: {HOME, SERVERS: {name: {COMMAND, CWD}}}
     api_verify_tls: bool = False    # vManage and PAN-OS XML API certificates (lab gear is self-signed)
@@ -93,7 +92,6 @@ def load() -> Settings:
         state_path=_p(raw.get("STATE_PATH", "~/.rudder")),
         approval=raw.get("APPROVAL") or {"CHANNEL": "hermes"},
         commit_timer=timer,
-        allow_production=bool(raw.get("ALLOW_PRODUCTION", False)),
         deny_lines=tuple(raw.get("DENY_LINES") or ()),
         delegated=raw.get("DELEGATED") or None,
         api_verify_tls=bool(raw.get("API_VERIFY_TLS", raw.get("EAPI_VERIFY_TLS", False))),

@@ -213,10 +213,11 @@ def test_deny_list(ch, bad):
     assert ch["sent"] == []
 
 
-def test_production_refused(ch):
-    with pytest.raises(RudderError, match="PRODUCTION"):
-        propose(ch, devices=["PDLEAF1A"])
-    assert not list((ch["s"].state_path / "locks").iterdir())
+def test_production_goes_to_approval(ch):
+    st = propose(ch, devices=["PDLEAF1A"])        # PRODUCTION: not refused, the approval is the control
+    assert st["state"] == "waiting_approval"
+    assert len(list(ch["dir"].iterdir())) == 1                   # a code is waiting for /pushok
+    assert "PRODUCTION device(s): PDLEAF1A" in ch["sent"][-1]["message"]
 
 
 def test_device_lock(ch):
@@ -275,3 +276,40 @@ async def test_change_tools_listed(rig, monkeypatch, tmp_path):  # noqa: F811
         names = {t.name for t in await c.list_tools()}
     assert {"change_propose", "change_status", "change_apply", "change_cancel", "change_list"} <= names
     assert not any("approve" in n for n in names)                    # there is no approve tool
+
+
+def test_wait_min_sets_this_changes_expiry(ch):
+    t0 = time.time()
+    tid = propose(ch, wait_min=60)["ticket"]
+    t = json.loads((ch["s"].state_path / "tickets" / f"{tid}.json").read_text())
+    assert t["wait_min"] == 60 and 59 * 60 < t["expires"] - t0 <= 60 * 60 + 5
+    assert "Expires in 60 min" in ch["sent"][-1]["message"]
+    assert 59 <= ch["c"].status(tid)["expires_in_min"] <= 60
+
+
+def test_wait_min_default_is_ttl(ch):
+    t0 = time.time()
+    tid = propose(ch)["ticket"]
+    t = json.loads((ch["s"].state_path / "tickets" / f"{tid}.json").read_text())
+    assert "wait_min" not in t and t["expires"] - t0 <= 30 * 60 + 5
+    assert "Expires in 30 min" in ch["sent"][-1]["message"]
+
+
+@pytest.mark.parametrize("bad,why", [(4, "between 5 and 1440"), (1441, "between 5 and 1440"),
+                                     ("soon", "whole number")])
+def test_wait_min_refused(ch, bad, why):
+    with pytest.raises(RudderError, match=why):
+        propose(ch, wait_min=bad)
+    assert not ch["sent"]
+
+
+def test_wait_min_not_with_schedule(ch):
+    with pytest.raises(RudderError, match="scheduled change"):
+        propose(ch, wait_min=60, at="02:00")
+
+
+def test_wait_min_in_tool_schemas():
+    from rudder_devices import server as rs
+    from navigator_engineer import server as ns
+    for tool in (rs.change_propose, ns.change):
+        assert "wait_min" in tool.parameters["properties"]

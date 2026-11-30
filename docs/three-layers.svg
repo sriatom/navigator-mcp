@@ -91,7 +91,7 @@
   <text x="1195" y="474" font-size="17" font-weight="700" fill="#7a4900" text-anchor="middle" font-family="Consolas, monospace">/pushok CODE</text>
   <text x="1195" y="500" font-size="15" fill="#2b2f36" text-anchor="middle">on Slack, Telegram or any host,</text>
   <text x="1195" y="521" font-size="15" fill="#2b2f36" text-anchor="middle">outside the chat · page: HTTPS :8790</text>
-  <text x="1195" y="551" font-size="13.5" fill="#5b6270" text-anchor="middle">No approve tool. No model can approve.</text>
+  <text x="1195" y="551" font-size="13.5" fill="#5b6270" text-anchor="middle">Only a person approves. No model can.</text>
   <line x1="978" y1="470" x2="1046" y2="470" stroke="#B26B00" stroke-width="2" marker-start="url(#am)" marker-end="url(#am)"/>
 
   <!-- atlas-link -->

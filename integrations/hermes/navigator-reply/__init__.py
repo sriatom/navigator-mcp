@@ -55,6 +55,9 @@ RUDDER_HEAD = re.compile(r"^\s*(?:✅|❌|⏭|🛑|⏰|🔐|ℹ|⚠)️?\s*(?:Sc
 _KEEP = re.compile(r"^\s*(?:[•*>#|-]|```|\d+[.)]\s)")     # model text (bullets, headings, code) ends a block
 PROJECT_TOOLS = ("mcp__navigator__project", "mcp_navigator_project", "navigator__project")
 LOCAL_ALIAS = os.environ.get("NAVIGATOR_LOCAL_ALIAS", "local")
+CLOUD_ALIAS = os.environ.get("NAVIGATOR_CLOUD_ALIAS", "cloud")
+# "/model cloud" or "!model local" (any case, maybe in `code` or *bold*) inside a longer message
+_INLINE_MODEL = re.compile(r"(?<![\w/!])[`*_~]*[/!]model[ \t]+(local|cloud)\b[`*_~]*[.,;:!]?", re.IGNORECASE)
 # "new LOCKED project X", "locked project", "project X ... as/in/mode LOCKED". Case-insensitive.
 LOCKED_INTENT = re.compile(r"\b(?:locked|local)\s+(?:project|job|mode)\b"
                            r"|\bproject\b[^\n]{0,80}?\b(?:as|in|to|mode|is|on)\s*:?\s*\*?(?:locked|local)\b",
@@ -261,10 +264,58 @@ def _is_local(url: str) -> bool:
         return False
 
 
+def split_model_cmd(text) -> tuple[str, str] | None:
+    """(alias, rest of the message) when a longer message carries one /model or !model local|cloud.
+    None for no command, several commands, or a message that is only the command (Hermes and
+    navigator-guard run that one as it is)."""
+    if not isinstance(text, str):
+        return None
+    found = list(_INLINE_MODEL.finditer(text))
+    if len(found) != 1:
+        return None
+    m = found[0]
+    rest = " ".join((text[:m.start()] + " " + text[m.end():]).split(" ")).strip()
+    rest = re.sub(r"[ \t]{2,}", " ", rest)
+    if not rest:
+        return None
+    alias = LOCAL_ALIAS if m.group(1).lower() == "local" else CLOUD_ALIAS
+    return alias, rest
+
+
+async def _inline_model(event, gateway, alias: str, rest: str):
+    """Switch the thread's model, then let the rest of the message run on it. If the switch fails (for
+    example a reply is still running), only the /model command goes on, so Hermes shows why and nothing
+    runs on the wrong model."""
+    try:
+        source = await asyncio.to_thread(gateway._normalize_source_for_session_key, event.source)
+        key = gateway._session_key_for_source(source)
+        auth = getattr(gateway, "_is_user_authorized", None)
+        if auth is not None and not auth(source):
+            return None                                   # never for a sender the gateway will refuse
+        reply = await gateway._handle_model_command(dataclasses.replace(event, text=f"/model {alias}"))
+        now = (getattr(gateway, "_session_model_overrides", {}) or {}).get(key) or {}
+        ok = bool(now.get("base_url")) and _is_local(now["base_url"]) == (alias == LOCAL_ALIAS)
+        log.info("navigator-reply: inline /model %s for %s: %s", alias, key, "ok" if ok else str(reply)[:200])
+        if not ok:
+            return {"action": "rewrite", "text": f"/model {alias}"}
+        if alias == LOCAL_ALIAS:
+            _switched[key] = "switched"
+        return {"action": "rewrite", "text": rest}
+    except Exception as e:  # noqa: BLE001 - fall back to the plain command; Hermes reports what is wrong
+        log.warning("navigator-reply: inline /model %s failed: %s", alias, e)
+        return {"action": "rewrite", "text": f"/model {alias}"}
+
+
 async def on_gateway_dispatch(event=None, gateway=None, **_kw):
-    """Before the message runs: if it asks for a LOCAL project, run `/model local` for its thread."""
+    """Before the message runs: a /model or !model command inside a longer message switches the thread
+    first and the rest runs on the new model; a message that asks for a LOCAL project runs `/model local`."""
     text = getattr(event, "text", None)
-    if gateway is None or not wants_locked(text):
+    if gateway is None:
+        return None
+    inline = split_model_cmd(text)
+    if inline:
+        return await _inline_model(event, gateway, *inline)
+    if not wants_locked(text):
         return None
     try:
         source = await asyncio.to_thread(gateway._normalize_source_for_session_key, event.source)

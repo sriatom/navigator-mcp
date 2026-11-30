@@ -109,3 +109,15 @@ def test_settings_load_models(tmp_path, monkeypatch):
     s = config.load()
     assert s.models["HOST"] == "local" and models.local_settings(s)["MODEL"] == "m"
     assert dataclasses.replace(s, models={}).models == {}
+
+
+def test_an_empty_answer_is_an_error_not_an_empty_file(tmp_path):
+    def handler(req):
+        if req.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "qwen3.5:9b"}]})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "", "reasoning": "x" * 50},
+                                                      "finish_reason": "length"}],
+                                         "usage": {"completion_tokens": 4096}})
+    lm = models.LocalModel(_s(tmp_path, LOCAL=LOCAL), client=httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(models.ModelError, match="gave no answer .*finish_reason length, 4096 tokens, 50 chars"):
+        lm.chat("t", "c")

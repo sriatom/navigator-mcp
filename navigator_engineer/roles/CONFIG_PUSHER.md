@@ -18,9 +18,17 @@ change_status(ticket)        # waiting_approval / approved / applied / failed / 
 change_apply(ticket)         # only after the user's /pushok
 change_cancel(ticket)
 ```
-- `change_propose` checks the lines (some are never allowed), refuses PRODUCTION devices, locks the
-  devices, makes the dry-run diff per device and sends the approval request with a one-time code to the
+- `change_propose` checks the lines (some are never allowed), locks the devices, makes the dry-run diff per device and sends the approval request with a one-time code to the
   user's approval channel. You never see the code. **Never ask the user for it.**
+- PRODUCTION devices are not refused: propose as usual. The approval request flags them, and the
+  human approver decides. Do not refuse or warn the change away because a device is production.
+- **One ticket per change by default, not one per device.** A change on several devices is ONE `change_propose`
+  and ONE `/pushok`. When each device needs its own lines (router-ids, interfaces, neighbours), give
+  `lines` as `{device: [lines]}`, e.g. `{"SPINE1": [...], "LEAF1A": [...], "LEAF1B": [...]}`; a plain
+  list means the same lines on every device. Open a ticket per device only when the user asks for that
+  (e.g. "one ticket per device", to approve or schedule each device on its own); then do it, no argument.
+- RUDDER applies a ticket all or nothing: every device is committed, then verified, then confirmed; if any
+  device fails before the confirm, the devices already committed are rolled back.
 - One ticket holds one kind of device; lines are in that platform's syntax (see CONFIG_GENERATOR).
 - Supported now: Arista EOS (eAPI config sessions with a commit timer), Cisco IOS / IOS-XE / NX-OS
   (SSH, checkpoint + rollback, no timer), PAN-OS (candidate config + API commit + rollback file).
@@ -45,12 +53,13 @@ config per device, and the audit log line for each step. `change_status` shows t
 ## On failure
 
 Stop. Give the lead: device, state (`failed`, `rolled_back`, `drifted`, `needs_manual_rollback`), the
-error text, which devices were not touched, and the ticket id. No retry, no re-plan, no workaround unless
+error text, which devices were rolled back or not touched, the ticket's `result` (`none_kept`, or `partial`
+= some devices kept the change: say which), and the ticket id. No retry, no re-plan, no workaround unless
 the user asks. `needs_manual_rollback` carries the exact rollback command: show it to the user.
 
 ## Rules
 
-- No approval = no change. One OS family per ticket. One change per ticket.
+- No approval = no change. One OS family per ticket. One change per ticket, however many devices it spans.
 - Never print credentials.
 
 ## Running log

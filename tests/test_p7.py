@@ -241,6 +241,32 @@ def test_deep_strict_and_text_forms(scr):
         scr["sc"].sanitize("TESTPROJ", inp="../../etc")
 
 
+def test_map_table_lists_real_and_scrambled_values(scr):
+    with pytest.raises(ScrambleError, match="no scrambler map"):
+        scr["sc"].map_table("TESTPROJ")
+    r = scr["sc"].sanitize("TESTPROJ", mode="deep", map_private=True)
+    assert r["verify"] == "PASS", r["findings"]
+    mp = E.Mapping(str(scr["s"].maps_path / "TESTPROJ" / "map.json")).d
+    t = scr["sc"].map_table("TESTPROJ", inp="RAW")
+    f = Path(t["output"])
+    assert f.name == "MAP_TABLE.md" and f.parent.parent.name == "RESTORED" and stat.S_IMODE(f.stat().st_mode) == 0o600
+    assert "text" not in t and t["ip_rows"] > 0 and t["name_rows"] > 0
+    md = f.read_text()
+    fake_pub = mp["ipv4"]["64.86.33"] + ".1"
+    assert f"| public | `64.86.33.1` | `{fake_pub}` |" in md                 # one row per real address
+    assert "| private |" in md and "IPv4 private /16" in md
+    host = mp["entries"]["host"]["nyc-core-sw1"]
+    assert f"| host | `{host['real']}` | `{host['fake']}` |" in md
+    for s in SECRETS:                                                       # secrets are never in the table
+        assert s not in md, s
+    # every scrambled IP in the sanitized files appears in the table, and maps back to its real one
+    sanitized = "\n".join(_tree(Path(r["output"])).values())
+    rows = dict(re.findall(r"\| (?:public|private) \| `([\d.]+)` \| `([\d.]+)` \|", md))
+    for real, fake in rows.items():
+        assert fake in sanitized and real not in re.findall(r"[\d.]+", sanitized) or real == fake
+    assert len(scr["sc"].map_table("TESTPROJ")["output"]) and scr["sc"].map_table("TESTPROJ")["ip_rows"] == 0
+
+
 def test_restore_in_locked_project_stays_in_files(scr):
     scr["sc"].sanitize("TESTPROJ", mode="deep")
     (scr["pdir"] / ".navigator_mode").write_text("LOCKED\n")

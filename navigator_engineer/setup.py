@@ -57,10 +57,12 @@ NAV_KEYS = ("PROJECT_ROOT", "SKILLS_ROOT")
 LEGACY = {"PROJECT_ROOT": "WORKSPACE", "SKILLS_ROOT": "EXTRA_SKILLS"}
 APPROVAL_KEYS = ("METHOD", "BOT", "CHANNEL", "APPROVERS", "SELF_APPROVE", "SHIP_ENGINEERS",
                  "REPLY_PROFILES", "TTL_MIN", "MENTION", "WEB_BIND", "WEB_URL", "WEB_TLS", "WEB_KEEP_MIN",
-                 "PAGES_KEEP_DAYS", "CLEANUP_AT")
+                 "PAGES_KEEP_DAYS", "CLEANUP_AT", "TEST_APPROVERS")
 BIND_RE = re.compile(r"^(\d{1,3}(\.\d{1,3}){3}|localhost|[A-Za-z0-9.-]+):(\d{2,5})$")
-LIST_KEYS = ("APPROVERS", "SHIP_ENGINEERS", "REPLY_PROFILES")
-TESTED = ("METHOD", "BOT", "CHANNEL", "APPROVERS", "SELF_APPROVE", "SHIP_ENGINEERS")
+LIST_KEYS = ("APPROVERS", "SHIP_ENGINEERS", "REPLY_PROFILES", "TEST_APPROVERS")
+TESTED = ("METHOD", "BOT", "CHANNEL", "APPROVERS", "SELF_APPROVE", "SHIP_ENGINEERS", "TEST_APPROVERS")
+ALLOW_BOTS_LINE = "SLACK_ALLOW_BOTS=all"
+ALLOW_BOTS_NOTE = "# navigator-setup: APPROVAL.TEST_APPROVERS is set (push-approve still refuses every other bot or app)"
 MODEL_KEYS = ("HOST", "LOCAL_URL", "LOCAL_MODEL", "TIMEOUT_SEC")
 APPROVE_KEYS = ("PLATFORMS", "CHANNELS", "APPROVERS", "APPROVAL_DIR", "LOG")   # rudder-approve (approve_cli.py)
 APPROVE_LISTS = ("PLATFORMS", "CHANNELS", "APPROVERS")
@@ -181,6 +183,15 @@ def normalize_approval(cfg: dict) -> dict:
     if bad:
         raise SetupError(f"APPROVAL.SHIP_ENGINEERS: user IDs only (never \"*\"): {', '.join(bad)}")
     out["SHIP_ENGINEERS"] = ship
+    raw_test = _list(out.get("TEST_APPROVERS"))
+    bad = [x for x in raw_test if not USER_ID_RE.match(x) or x == "*"]
+    if bad:
+        raise SetupError(f"APPROVAL.TEST_APPROVERS: user IDs only (never \"*\"): {', '.join(bad)}")
+    if raw_test and m != "slack":
+        raise SetupError("APPROVAL.TEST_APPROVERS: only for METHOD slack (a test account's user token)")
+    if raw_test and apr != "*" and [x for x in raw_test if x not in apr]:
+        raise SetupError("APPROVAL.TEST_APPROVERS: a test approver must also be in APPROVAL.APPROVERS")
+    out["TEST_APPROVERS"] = raw_test
     try:
         ttl = int(out.get("TTL_MIN", 30))
     except (TypeError, ValueError):
@@ -462,6 +473,7 @@ def show() -> str:
     except approval.ApprovalError as e:
         rows.append(f"APPROVAL                broken: {e}")
     rows += [f"APPROVAL.SHIP_ENGINEERS {', '.join(_list(appr.get('SHIP_ENGINEERS'))) or '(none)'}",
+             f"APPROVAL.TEST_APPROVERS {', '.join(approval.test_approvers(appr)) or '(none: a bot or app post never approves)'}",
              f"APPROVAL.REPLY_PROFILES {', '.join(_list(appr.get('REPLY_PROFILES'))) or '(none)'}",
              f"APPROVAL.TTL_MIN        {appr.get('TTL_MIN', 30)}",
              f"APPROVAL.MENTION        {appr.get('MENTION') or '(default @<BOT>)'}",
@@ -592,6 +604,29 @@ def write_approval(cfg: dict) -> None:
     p.write_text(head + yaml.safe_dump(data, sort_keys=False, default_flow_style=False))
     os.chmod(p, 0o600)
     _comment_nav_approval()
+
+
+def write_bot_env(bot: str, allow: bool) -> str:
+    """The approval bot's Hermes .env: SLACK_ALLOW_BOTS=all while APPROVAL.TEST_APPROVERS is set (Slack marks a
+    user token's posts as the app's, and Hermes drops those by default), removed when it is emptied. Only
+    lines this function wrote are removed; push-approve refuses every bot or app post but the test approvers'."""
+    p = hermes_home() / "profiles" / bot / ".env"
+    lines = p.read_text().splitlines() if p.is_file() else []
+    other = [ln for ln in lines if re.match(r"^\s*SLACK_ALLOW_BOTS\s*=", ln) and ln.strip() != ALLOW_BOTS_LINE]
+    if other:
+        raise SetupError(f"{p} already sets SLACK_ALLOW_BOTS ({other[0].split('=', 1)[1].strip()}); "
+                         "remove it there first, navigator-setup manages it for TEST_APPROVERS")
+    kept = [ln for ln in lines if ln.strip() not in (ALLOW_BOTS_LINE, ALLOW_BOTS_NOTE)]
+    new = kept + ([ALLOW_BOTS_NOTE, ALLOW_BOTS_LINE] if allow else [])
+    if new == lines:
+        return ""
+    _backup(p)
+    p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    p.write_text("\n".join(new) + "\n")
+    os.chmod(p, 0o600)
+    _settings_log(f"{p}: SLACK_ALLOW_BOTS {'all' if allow else 'removed'} (APPROVAL.TEST_APPROVERS)")
+    return (f"{bot}'s .env: {'SLACK_ALLOW_BOTS=all set' if allow else 'SLACK_ALLOW_BOTS removed'}. Restart the approval bot's "
+            "gateway (systemctl --user restart hermes-gateway) for it to take effect.")
 
 
 # ------------------------------------------------------------------ the approval test
@@ -808,6 +843,13 @@ def apply_changes(pairs: list[tuple[str, object]], test=test_approval, out=print
         msgs.append("APPROVAL saved: " + ", ".join(f"{k}={_yaml_value(appr_new.get(k))}" for k in sorted(appr_changed)))
         if "SELF_APPROVE" in appr_changed:
             msgs.append(self_approve_note(appr_new))
+        if appr_changed & {"TEST_APPROVERS", "BOT", "METHOD"}:
+            old_bot = str(cur["approval"].get("BOT") or "")
+            if old_bot and old_bot != appr_new["BOT"] and (hermes_home() / "profiles" / old_bot).is_dir():
+                m_ = write_bot_env(old_bot, False)
+                msgs += [m_] if m_ else []
+            m_ = write_bot_env(appr_new["BOT"], bool(appr_new.get("TEST_APPROVERS")))
+            msgs += [m_] if m_ else []
     approve_doc, approve_changed = None, False
     if approve_touched:
         approve_doc = normalize_approve(approve_new, appr_new)
@@ -896,6 +938,17 @@ def self_approve_note(appr: dict) -> str:
             f"back on: {selfapprove.ON_HINT}")
 
 
+def test_approver_question(q, appr: dict, method: str) -> list[tuple[str, object]]:
+    """Interview, Slack only: may a test account approve from a script? Default no."""
+    if method != "slack":
+        return []
+    return [("APPROVAL.TEST_APPROVERS", q(
+        "APPROVAL.TEST_APPROVERS: may a test account approve from a script? Its Slack user ID(s), or '-' for "
+        "no (the default: a message a bot or an app posted never approves; anyone holding that account's "
+        "token could approve, so keep it for lab hosts)",
+        ",".join(approval.test_approvers(appr)) or "-"))]
+
+
 def validation_questions(q, cur, out=print) -> list[tuple[str, object]]:
     """Interview: validate every change before the approval (and again after the commit)?"""
     v = dict(cur.get("validation") or {})
@@ -978,6 +1031,7 @@ def interview(ask=input, out=print, test=test_approval, check_model=check_local_
     pairs.append(("APPROVAL.SHIP_ENGINEERS", q("APPROVAL.SHIP_ENGINEERS: user IDs whose lab changes need no "
                                                "approval (optional, comma separated, '-' for none)",
                                                ",".join(_list(appr.get("SHIP_ENGINEERS"))) or "-")))
+    pairs += test_approver_question(q, appr, m)
     pairs.append(("APPROVAL.PAGES_KEEP_DAYS", q("APPROVAL.PAGES_KEEP_DAYS: days to keep finished change tickets, "
                                                 "their pages and baseline records (the audit log is kept)",
                                                 str(retention.keep_days(appr)))))

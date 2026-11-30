@@ -242,4 +242,86 @@ class Scrambler:
         return {"project": project, "entries": counts}
 
 
+    def map_table(self, project: str, inp: str | None = None) -> dict:
+        """Write the real -> fake table to <project>/RESTORED/<ts>-table/MAP_TABLE.md (never returned as text).
+
+        inp (optional): the real files that were sanitized (a file or folder in the project). With it, every
+        address in them gets its own row; without it, only the prefix rules are listed."""
+        pdir = self.projects.find(project)
+        mp_path = self._pvault(project) / "map.json"
+        if not mp_path.is_file():
+            raise ScrambleError(f"project {project} has no scrambler map (nothing was sanitized in deep mode)")
+        d = E.Mapping(str(mp_path)).d
+        keep = self._options("deep", "standard", True, False, None)
+        rows_ip: list[tuple[str, str, str]] = []
+        if inp:
+            src = self._inside(pdir, inp)
+            if not src.exists():
+                raise ScrambleError(f"{inp} not found in project {project}")
+            seen: set[str] = set()
+            for _rel, p in E.read_files(str(src)):
+                t = E.load_text(p)
+                for m in E.IPV4_RE.finditer(t or ""):
+                    s = m.group(1)
+                    if s in seen:
+                        continue
+                    seen.add(s)
+                    try:
+                        ip = ipaddress.IPv4Address(s)
+                    except ValueError:
+                        continue
+                    if E.in_keep(ip, keep):
+                        continue
+                    o = s.split(".")
+                    if ip.is_global and not ip.is_multicast and ".".join(o[:3]) in d["ipv4"]:
+                        rows_ip.append(("public", s, d["ipv4"][".".join(o[:3])] + "." + o[3]))
+                    elif any(ip in n for n in E.PRIVATE_V4) and ".".join(o[:2]) in d["ipv4_private"]:
+                        rows_ip.append(("private", s, d["ipv4_private"][".".join(o[:2])] + "." + o[2] + "." + o[3]))
+                for m in E.IPV6_RE.finditer(t or ""):
+                    s = m.group(1)
+                    if s in seen:
+                        continue
+                    seen.add(s)
+                    try:
+                        ip = ipaddress.IPv6Address(s)
+                    except ValueError:
+                        continue
+                    h = ip.exploded.replace(":", "")
+                    if h[:12] in d["ipv6"]:
+                        f = d["ipv6"][h[:12]] + h[12:]
+                        rows_ip.append(("ipv6", s, str(ipaddress.IPv6Address(":".join(f[i:i + 4] for i in range(0, 32, 4))))))
+            rows_ip.sort(key=lambda r: (r[0], tuple(int(x) for x in r[1].split(".")) if r[0] != "ipv6" else (0,)))
+        ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+        out_dir = self._new_dir(pdir / "RESTORED", f"{ts}-table")
+        md = [f"# Scrambler map — {project}", "",
+              "PRIVATE: real values. Keep it in the project; never upload this file or send it to a public model.",
+              "Removed secrets (passwords, keys, communities) are not in the map: they are never stored.", ""]
+        if rows_ip:
+            md += [f"## IP addresses ({len(rows_ip)})", "", "| Kind | Real | Scrambled |", "| :--- | :--- | :--- |"]
+            md += [f"| {k} | `{r}` | `{f}` |" for k, r, f in rows_ip] + [""]
+        pre = ([("IPv4 public /24", f"{r}.x", f"{f}.x") for r, f in sorted(d["ipv4"].items())] +
+               [("IPv4 private /16", f"{r}.x.x", f"{f}.x.x") for r, f in sorted(d["ipv4_private"].items())] +
+               [("IPv6 /48", r, f) for r, f in sorted(d["ipv6"].items())] +
+               [("BGP ASN", r, str(f)) for r, f in sorted(d["asn"].items(), key=lambda x: int(x[0]))])
+        if pre:
+            md += ["## Prefix and ASN rules", "", "| Kind | Real | Scrambled |", "| :--- | :--- | :--- |"]
+            md += [f"| {k} | `{r}` | `{f}` |" for k, r, f in pre] + [""]
+        names = [(cat, e["real"], e["fake"]) for cat, ents in sorted(d["entries"].items()) for e in ents.values()]
+        names += [("mac", ":".join(n[i:i + 2] for i in range(0, 12, 2)),
+                   ":".join(f"020000{i:06x}"[j:j + 2] for j in range(0, 12, 2))) for n, i in sorted(d["mac"].items())]
+        if names:
+            md += [f"## Names and other values ({len(names)})", "", "| Kind | Real | Scrambled |", "| :--- | :--- | :--- |"]
+            md += [f"| {c} | `{r.replace('|', '/')}` | `{f}` |" for c, r, f in names] + [""]
+        E.write_text(str(out_dir / "MAP_TABLE.md"), "\n".join(md))
+        try:
+            os.chmod(out_dir / "MAP_TABLE.md", 0o600)
+        except OSError:
+            pass
+        self.projects.log(pdir, "SCRAMBLER", f"map table{' for ' + inp if inp else ''}",
+                          f"OK: RESTORED/{out_dir.name}/MAP_TABLE.md")
+        return {"output": str(out_dir / "MAP_TABLE.md"), "ip_rows": len(rows_ip), "prefix_rules": len(pre),
+                "name_rows": len(names),
+                "note": "Real values: keep this file private. It is never returned as text and must not be uploaded."}
+
+
 __all__ = ["Scrambler", "ScrambleError", "ProjectError"]

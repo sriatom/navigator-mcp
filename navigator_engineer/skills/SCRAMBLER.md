@@ -28,6 +28,7 @@ sanitize_text(text, mode="default")                                 # a piece of
 sanitize_text(text, mode="deep", project=P)                         # deep needs the project's map
 restore(project, text=...)  /  restore(project, inp="ANSWERS/a.md") # fake names -> real, in <P>/RESTORED/<ts>/
 scrambler_map(project)                                              # counts only
+scrambler_table(project, inp="CONFIG")                              # real -> fake table, in <P>/RESTORED/<ts>-table/MAP_TABLE.md
 ```
 
 ## Rules for the agent
@@ -35,7 +36,7 @@ scrambler_map(project)                                              # counts onl
 1. Only send files from a `SANITIZED/<ts>-<mode>/` folder whose result said `verify: PASS`. A folder ending in
    `-FAILED` means something real survived: do not upload; add `terms` or use `level: strict` and run again.
 2. Send the text of `_MODEL_NOTE.txt` with the files, so the model keeps the tokens exactly as written.
-3. Never upload the raw input, `RESTORED/`, or anything from the private map folder.
+3. Never upload the raw input, `RESTORED/` (this includes `MAP_TABLE.md`), or anything from the private map folder.
 4. Removed secrets are gone for good: `<PASSWORD type=7>` stays a placeholder after restore. Never guess or
    fill in secret values.
 5. The map is per project and permanent: the same device is `DC1-SW1` in every run of that project, so

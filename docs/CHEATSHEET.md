@@ -68,9 +68,9 @@ navigator-setup set APPROVAL.CLEANUP_AT 03:30           # daily clean-up time, l
 | :--- | :--- |
 | `APPROVAL.SELF_APPROVE` | `true` (default): whoever asks for a change may approve it, fine for a lab or a small team. `false`: someone else must approve |
 | `APPROVAL.APPROVERS` | who may answer `/pushok` |
-| `APPROVAL.SHIP_ENGINEERS` | people (user IDs) whose changes need no approval, only on lab inventories, never scheduled, never PRODUCTION. Still a ticket, audited and announced. Not the SHIP_ENGINEER role |
+| `APPROVAL.SHIP_ENGINEERS` | people (user IDs) whose changes need no approval, only on lab inventories, never scheduled, never with a PRODUCTION device. Still a ticket, audited and announced. Not the SHIP_ENGINEER role |
 | `APPROVAL.METHOD`, `.BOT`, `.CHANNEL` | where approval requests go: the chat platform (telegram, slack, discord, teams, mattermost, matrix, whatsapp, signal), the approval bot's Hermes profile, and the channel ID (Slack: `C…` or `G…`) |
-| `APPROVAL.TTL_MIN` | how long a `/pushok` code is valid |
+| `APPROVAL.TTL_MIN` | how long a `/pushok` code is valid (one change: *"wait 1 hour for approval"*) |
 | `APPROVAL.PAGES_KEEP_DAYS`, `.CLEANUP_AT` | how long finished tickets, change pages and baseline records are kept, and when the daily clean-up runs |
 
 An approver can turn self-approval off from chat: `/selfapprove off` in the approval channel (on Slack:
@@ -155,7 +155,8 @@ Connection methods: `eapi` (Arista), `ssh` (Arista with `| json`, others as text
 2. The approval request arrives on the **approval bot** (a separate bot, here called ApprovalBot). Answer there with `/pushok <code>` (valid 30 min).
 3. *"apply ticket <id>"* → `change action=apply` (checkpoint, push, commit; rolls back if a line is refused).
 4. `change action=status / list / cancel`.
-- One kind of device per ticket; PRODUCTION devices get extra checks; IOS-XR writes are refused.
+- One ticket per change, also across devices: `lines` as a list (same lines everywhere) or `{device: [lines]}` (each its own); one /pushok; applied all or nothing.
+- One kind of device per ticket; PRODUCTION devices are not refused (the approval request flags them); IOS-XR writes are refused.
 
 ### Change validation (host shell, [RUDDER.md](RUDDER.md#change-validation))
 With validation on, every proposal is checked before the approval (a fail blocks it; the approval message shows
@@ -252,6 +253,8 @@ SANITY_AGENT, SHIP_ENGINEER.
 | "deep-sanitize RAW in ACME_BGP" | `mode=deep`: also public IPs, public ASNs, hostnames, domains, users, descriptions, serials, MACs |
 | "sanitize this output: …" | `action=text` (deep needs a project) |
 | "restore this answer for ACME_BGP: …" | `action=restore` (LOCAL: written to RESTORED/, not shown in chat) |
+| "show me what was scrambled in ACME_BGP" | `action=table inp=RAW`: real → scrambled table (IPs, subnets, ASNs, names) in `RESTORED/<ts>-table/MAP_TABLE.md`; never uploaded |
+| "also hide ISP-A and CHG numbers" | `action=sanitize mode=deep terms=[...]`: denylist words, e.g. neighbour names that only appear in descriptions |
 - Output lands in `<project>/SANITIZED/<time>-<mode>/` with `_MODEL_NOTE.txt` and `_SANITIZE_REPORT.md`.
 - A run where anything real survives is marked `-FAILED`: do not upload it.
 
