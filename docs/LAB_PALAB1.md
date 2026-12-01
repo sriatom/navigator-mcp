@@ -1,4 +1,4 @@
-# PAN-OS lab
+# Palo Alto Firewall Lab
 
 Three Palo Alto firewalls with Arista routing and Linux test hosts that send real traffic: an internet edge
 with NAT, a data-center firewall that segments the apps from the database, and a branch whose LAN overlaps the

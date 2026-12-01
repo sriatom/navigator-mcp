@@ -6,7 +6,7 @@ inside one folder, every path relative. Unzip it anywhere and start it.
 | Lab | What | Nodes | RAM, about |
 |---|---|---|---|
 | [Arista EVPN Fabric](LAB_EVPN_E2E.md) | Arista EVPN: two fabrics, a WAN border, firewalls, service nodes | 22 × cEOS | 32 GB |
-| [PAN-OS lab](LAB_PALAB1.md) | three PAN-OS firewalls, Arista routing, Linux test hosts with real traffic | 3 × PAN-OS, 3 × cEOS, 6 × Linux | 24 GB |
+| [Palo Alto Firewall Lab](LAB_PALAB1.md) | three PAN-OS firewalls, Arista routing, Linux test hosts with real traffic | 3 × PAN-OS, 3 × cEOS, 6 × Linux | 24 GB |
 
 Every node logs in with **admin / admin**. These are labs: never reuse these logins anywhere else.
 
