@@ -223,7 +223,27 @@ shell access to `~/.config/atlas`, `~/.rudder` or the approval folder.
 
 === "NetClaw"
 
-    NetClaw runs as a Hermes profile, so it is the Hermes setup in NetClaw's profile. Set its name first:
+    NAVIGATOR is integrated into NetClaw (NetClaw spec 204). NetClaw ships the `navigator` skill and a script
+    that registers NAVIGATOR for you. Install and set up NAVIGATOR first (steps 1 and 2), then, from your
+    NetClaw folder:
+
+    ```bash
+    scripts/navigator-enable.sh enable --dry-run    # shows the navigator entry it will add
+    scripts/navigator-enable.sh enable              # adds it (backup first); then restart the gateway
+    scripts/navigator-enable.sh diagnose --live     # checks the core tools are there and none can approve
+    ```
+
+    For NetClaw on Hermes, connect the chat profile and the approval bot instead:
+
+    ```bash
+    scripts/navigator-enable.sh hermes --profile <chat profile> --approvals <approval bot profile>
+    ```
+
+    Every step, including turning it off again, is in NetClaw's own guide:
+    [NAVIGATOR change control](https://github.com/automateyournetwork/netclaw/blob/main/docs/NAVIGATOR.md).
+
+    **Older NetClaw, without `scripts/navigator-enable.sh`:** do it by hand. NetClaw runs as a Hermes
+    profile, so it is the Hermes setup in NetClaw's profile. Set its name first:
 
     ```bash
     export NC=<your NetClaw profile name>

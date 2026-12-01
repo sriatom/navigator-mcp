@@ -63,3 +63,7 @@ What each of the three layers does today. Every row is built and in the `navigat
 ## Hosts
 
 Any MCP host: Hermes, NetClaw, OpenClaw, Claude Code, Cursor or your own agent. See [Install](INTEGRATION.md).
+
+NAVIGATOR is integrated into NetClaw: NetClaw ships the `navigator` skill and `scripts/navigator-enable.sh`,
+which registers NAVIGATOR and checks that no tool can approve. See NetClaw's guide,
+[NAVIGATOR change control](https://github.com/automateyournetwork/netclaw/blob/main/docs/NAVIGATOR.md).

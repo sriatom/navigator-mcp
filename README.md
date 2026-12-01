@@ -6,10 +6,14 @@
 [![Python](https://img.shields.io/pypi/pyversions/navigator-mcp)](https://pypi.org/project/navigator-mcp/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-An independent MCP server for network-automation agents. It works with any MCP host (Hermes, OpenClaw, Claude,
-or your own agent): the agent gets one server, NAVIGATOR, that is its front door to inventories, credentials and
+An independent MCP server for network-automation agents. It works with any MCP host (Hermes, NetClaw, OpenClaw,
+Claude, or your own agent): the agent gets one server, NAVIGATOR, that is its front door to inventories, credentials and
 devices. Inside it run three layers, and NAVIGATOR checks every call (project, mode, inventory, allowlist) before
 it reaches the layer below.
+
+**Integrated into [NetClaw](https://github.com/automateyournetwork/netclaw):** NetClaw ships the `navigator` skill and
+`scripts/navigator-enable.sh`, which registers NAVIGATOR and checks that no tool can approve
+([NetClaw's guide](https://github.com/automateyournetwork/netclaw/blob/main/docs/NAVIGATOR.md)).
 
 **Watch it first:** seven short narrated demos (5 to 7 minutes each) in the [NAVIGATOR playlist on YouTube](https://www.youtube.com/playlist?list=PLPICflWwJfxk).
 
@@ -30,7 +34,7 @@ the single `navigator-mcp`.
 Start with these five. Every other document is listed in **docs/README.md**, the one index.
 
 1. [docs/THREE_LAYERS.md](docs/THREE_LAYERS.md): what the three layers are, in one page.
-2. [docs/INTEGRATION.md](docs/INTEGRATION.md): connect a host (Hermes, OpenClaw, Claude Code, Cursor, your own…).
+2. [docs/INTEGRATION.md](docs/INTEGRATION.md): connect a host (Hermes, NetClaw, OpenClaw, Claude Code, Cursor, your own…).
 3. [docs/INTERVIEW.md](docs/INTERVIEW.md): first-time setup with `navigator-setup`, and changing it later.
 4. [docs/HOW_TO_USE.md](docs/HOW_TO_USE.md): daily use on any host; projects; the CLOUD / LOCAL chat model.
 5. [docs/CHEATSHEET.md](docs/CHEATSHEET.md): what to say in chat and which tool it calls.
