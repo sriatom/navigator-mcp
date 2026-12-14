@@ -49,8 +49,10 @@ class Settings:
     schedule: dict | None = None    # SCHEDULE: {TIMEZONE, NOTICE_SEC, LATE_MIN, MAX_DAYS, POLL_SEC}
     lab_inventories: tuple = ()     # LAB_INVENTORIES: inventories that are labs (names without INVENTORY_)
     lab_any_show: bool = False      # LAB_ANY_SHOW: in a lab inventory, any plain "show ..." command may run
+    any_read: str = "all"           # ANY_READ: all | labs | off: any safe read (show / ping / traceroute + filters)
     validation: dict | None = None  # VALIDATION: {MODE, HOST, PORT, COMMAND, ON_UNREACHABLE, POST_PUSH, TIMEOUT}
     servicenow: dict | None = None  # SERVICENOW: {MODE off|link|gate, URL, CREDENTIAL, VERIFY_TLS, CLOSE_STATE}
+    chart: dict | None = None       # CHART: {SNAPSHOTS auto|on|off, NEIGHBOURS, PROJECT} (chart_hook.py)
 
 
 def _local_file() -> Path | None:
@@ -99,8 +101,11 @@ def load() -> Settings:
         schedule=raw.get("SCHEDULE") or None,
         lab_inventories=tuple(inv_key(x) for x in (raw.get("LAB_INVENTORIES") or [])),
         lab_any_show=bool(raw.get("LAB_ANY_SHOW", False)),
+        any_read=(str(raw.get("ANY_READ", "all")).strip().lower() if str(raw.get("ANY_READ", "all")).strip().lower()
+                  in ("all", "labs", "off") else "all"),
         validation=raw.get("VALIDATION") or None,
         servicenow=raw.get("SERVICENOW") or None,
+        chart=raw.get("CHART") or None,
         atlas_socket=_p(raw.get("ATLAS_SOCKET", "~/.atlas/link.sock")),
         token_file=_p(raw.get("TOKEN_FILE", "~/.config/rudder/atlas-link.token")),
         consumer=str(os.environ.get("RUDDER_CONSUMER") or raw.get("CONSUMER") or "NAVI").upper(),

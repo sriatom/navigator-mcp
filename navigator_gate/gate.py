@@ -3,7 +3,8 @@
 Every HTTP request needs `Authorization: Bearer <user>.<password>` or HTTP Basic. Ten failed logins from one
 address in five minutes block that address for five minutes. Each tool call is logged (time, server, user,
 role, address, tool, result; never arguments) in <STATE_PATH>/http-access.log. Engineers do not see, and
-cannot call, the tools that commit inventory changes.
+cannot call, the tools that commit inventory changes. A call that names an inventory (or a ticket) also needs the
+user's level on it (access.py: RO reads, RW proposes, FULL applies); admins have FULL everywhere.
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import tls, users
+from . import access, inventories, tls, users
 from .paths import http_settings, state_dir
 
 # tools an engineer may not use, per server (admin: everything)
@@ -119,6 +120,12 @@ class AuthApp:
 
 
 def _who() -> tuple[str, str, str]:
+    """(user, role, where): the HTTPS login, or the chat user a stdio call runs for (identity.py, enforce),
+    else the host itself ("stdio", admin)."""
+    from . import identity
+    c = identity.current()
+    if c:
+        return c
     from fastmcp.server.dependencies import get_http_request
     try:
         req = get_http_request()
@@ -126,6 +133,38 @@ def _who() -> tuple[str, str, str]:
         return "stdio", "admin", "-"
     u = (req.scope.get("state") or {}).get("navigator_user") or ("?", "")
     return u[0], u[1], (req.client.host if req.client else "?")
+
+
+# per-inventory levels (access.py): what a tool call needs. Anything not named here needs RO.
+_RW_TOOLS = {"change_propose", "change_exec_propose"}
+_FULL_TOOLS = {"change_apply", "change_schedule", "change_cancel"}
+_RW_ACTIONS = {"change": {"propose", "run"}}
+_FULL_ACTIONS = {"change": {"apply", "schedule", "cancel"}}
+
+
+def _ticket_inventory(ticket: str) -> str | None:
+    try:
+        from rudder_devices import config as rconfig
+        from rudder_devices.changes import Changes
+        return (Changes(rconfig.load())._load(ticket) or {}).get("inventory")   # noqa: SLF001
+    except Exception:                                    # noqa: BLE001  (no such ticket: the tool says so itself)
+        return None
+
+
+def inventory_refusal(user: str, tool: str, args: dict) -> str | None:
+    """Why this user may not make this call on its inventory (access.py levels), or None."""
+    action = str(args.get("action") or "").lower()
+    need = "RO"
+    if tool in _FULL_TOOLS or action in _FULL_ACTIONS.get(tool, ()):
+        need = "FULL"
+    elif tool in _RW_TOOLS or action in _RW_ACTIONS.get(tool, ()):
+        need = "RW"
+    inv = args.get("inventory") or (args.get("name") if tool == "inventory" else None)
+    if not inv and (args.get("ticket") or args.get("ticket_id")):
+        inv = _ticket_inventory(str(args.get("ticket") or args.get("ticket_id")))
+    if not inv:
+        return None
+    return inventories.refusal(user, str(inv), need, tool)
 
 
 def role_middleware(server: str):
@@ -146,6 +185,12 @@ def role_middleware(server: str):
             if role != "admin" and (name in deny or not role):
                 _log({"server": server, "user": user, "role": role, "addr": addr, "tool": name, "result": "denied"})
                 raise ToolError(f"{name}: needs the admin role (you are {user}, {role or 'no role'})")
+            if role != "admin" and user != "stdio":
+                why = inventory_refusal(user, name, dict(getattr(context.message, "arguments", None) or {}))
+                if why:
+                    _log({"server": server, "user": user, "role": role, "addr": addr, "tool": name,
+                          "result": "denied (inventory)"})
+                    raise ToolError(why)
             try:
                 out = await call_next(context)
             except Exception:

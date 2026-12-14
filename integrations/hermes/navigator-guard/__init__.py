@@ -22,6 +22,11 @@ Hooks
        "/model local". NAVIGATOR's own tools (mcp__navigator__*) pass: they keep LOCAL data on the host.
     4. in a LOCAL session, web_search / web_extract / browser_*: no IPs, MACs, AS numbers, config or log
        lines, or the project's own names
+  post_gateway_admission (records)       who sent the latest message in each conversation (platform, user id, name)
+  pre_tool_call (stamps)                 every NAVIGATOR tool call carries that chat user as `_navigator_caller`, signed
+                                         with ~/.config/navigator/chat-identity.key (or "chat_identity_key"); NAVIGATOR
+                                         checks it and, in enforce mode, runs the call as the linked NAVIGATOR user
+                                         (navigator_gate/identity.py). The key file is private: no tool may name it.
   pre_gateway_dispatch (rewrites)        a message that is only a /model or !model command (`/model local`, !model cloud,
                                          *\\/model local*) becomes the real command
 Unreadable settings fail closed: the guard then blocks every tool call and says why.
@@ -109,7 +114,8 @@ class Policy:
                 or (nav.get("APPROVAL") or {}).get("APPROVAL_DIR") or "~/.hermes/push-approvals")
         paths = [atlas.get("DATA_PATH") or "~/.atlas/data", atlas.get("STATE_PATH") or "~/.atlas",
                  os.path.dirname(str(atlas.get("KEY_FILE") or "~/.config/atlas/vault.key")),
-                 "~/.config/atlas", "~/.rudder", "~/.config/rudder", appr] + list(cfg.get("private_paths") or [])
+                 "~/.config/atlas", "~/.rudder", "~/.config/rudder", appr, _key_path(cfg)] \
+            + list(cfg.get("private_paths") or [])
         self.private = sorted({_exp(p) for p in paths if p}, key=len, reverse=True)
         self.private_raw = sorted({str(p).rstrip("/") for p in paths if p}, key=len, reverse=True)
         local = ((nav.get("MODELS") or {}).get("LOCAL") or {})
@@ -371,9 +377,16 @@ def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
 _WRAPPED_MODEL_CMD = re.compile(r"^[`*_~\s]*([/!]model(?:[ \t]+[^`*_~\n]*?)?)[`*_~\s.]*$", re.IGNORECASE)
 
 
+def _keep_store(kw: dict) -> None:
+    if kw.get("session_store") is not None:
+        _store["sessions"] = kw["session_store"]
+
+
 def on_gateway_dispatch(event=None, **_kw):
     """A message that is only a /model or !model command, any case, maybe formatted (`/model local`,
-    !Model Cloud, *\\/MODEL local*), runs as the real /model command."""
+    !Model Cloud, *\\/MODEL local*), runs as the real /model command. Also keeps the gateway's session store
+    (chat identity: which conversation a tool call belongs to)."""
+    _keep_store(_kw)
     text = getattr(event, "text", None)
     if not isinstance(text, str):
         return None
@@ -387,8 +400,78 @@ def on_gateway_dispatch(event=None, **_kw):
     return {"action": "rewrite", "text": new}
 
 
+# ------------------------------------------------------------------ chat identity (merge plan step 1b)
+_speakers: dict[str, tuple[str, str, str]] = {}        # session key -> (platform, chat user id, name), latest
+_store = {"sessions": None}                            # the gateway's SessionStore (from pre_gateway_dispatch)
+CALLER_ARG = "_navigator_caller"
+
+
+def _key_path(cfg: dict | None) -> str:
+    return os.path.expanduser(str((cfg or {}).get("chat_identity_key") or "~/.config/navigator/chat-identity.key"))
+
+
+def on_admission(session_key: str = "", platform: str = "", source: dict | None = None, **_kw):
+    """Remember who sent the message this turn answers. Never handles (consumes) the message."""
+    src = source or {}
+    uid = str(src.get("user_id") or "")
+    if session_key and uid:
+        _speakers[session_key] = (str(platform or src.get("platform") or ""), uid, str(src.get("user_name") or ""))
+    return None
+
+
+def _caller(session_id: str, parent: str = "") -> tuple[str, str, str] | None:
+    store = _store["sessions"]
+    if store is None:
+        return None
+    for sid in (session_id, parent):
+        if not sid:
+            continue
+        try:
+            e = store.lookup_by_session_id(sid)
+        except Exception:                                  # noqa: BLE001
+            e = None
+        if e is None:
+            continue
+        if e.session_key in _speakers:
+            return _speakers[e.session_key]
+        o = getattr(e, "origin", None)
+        if o is not None and getattr(o, "user_id", None):
+            plat = getattr(getattr(o, "platform", None), "value", "") or ""
+            return plat, str(o.user_id), str(getattr(o, "user_name", "") or "")
+    return None
+
+
+def _stamp(key: bytes, platform: str, uid: str, name: str, session: str) -> str:
+    import base64
+    import hashlib
+    import hmac
+    body = base64.urlsafe_b64encode(json.dumps({"p": platform, "u": uid, "n": name, "s": session,
+                                                "t": int(time.time())}, separators=(",", ":")).encode()
+                                    ).decode().rstrip("=")
+    return body + "." + hmac.new(key, body.encode(), hashlib.sha256).hexdigest()
+
+
+def on_stamp(tool_name: str = "", args: dict | None = None, **kw):
+    """pre_tool_call: add the signed chat user to NAVIGATOR's own tools (anything the model wrote there is
+    replaced). No chat user (a CLI or cron session) or no key: the call goes unstamped."""
+    if not (tool_name or "").startswith(NAV_TOOL):
+        return None
+    who = _caller(str(kw.get("session_id") or ""), str(kw.get("parent_session_id") or ""))
+    try:
+        with open(_key_path(_cfg()), encoding="utf-8") as f:
+            key = f.read().strip().encode()
+    except OSError:
+        key = b""
+    if not who or len(key) < 32:
+        return {"action": "modify", "args": {CALLER_ARG: ""}} if CALLER_ARG in (args or {}) else None
+    return {"action": "modify", "args": {CALLER_ARG: _stamp(key, who[0], who[1], who[2],
+                                                            str(kw.get("session_id") or ""))}}
+
+
 def register(ctx) -> None:
     ctx.register_hook("pre_api_request", on_api_request)
     ctx.register_hook("pre_auxiliary_call", on_aux_request)
     ctx.register_hook("pre_tool_call", on_pre_tool_call)
     ctx.register_hook("pre_gateway_dispatch", on_gateway_dispatch)
+    ctx.register_hook("post_gateway_admission", on_admission)
+    ctx.register_hook("pre_tool_call", on_stamp)

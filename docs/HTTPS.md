@@ -1,4 +1,4 @@
-# HTTPS and logins for the MCP servers (8791–8793)
+# HTTPS and logins for the MCP servers (8791–8792)
 
 An app on the **same machine** (or over SSH) starts NAVIGATOR itself over stdio and needs none of this.
 For an app on **another machine** that should connect by URL, run the servers over HTTPS with a login:
@@ -6,9 +6,9 @@ For an app on **another machine** that should connect by URL, run the servers ov
 | Server | Port | URL | systemd user unit | What |
 |---|---|---|---|---|
 | `navigator-mcp` | **8791** | `https://<host>:8791/mcp` | `navigator-mcp-https` | the front door: every tool (use this one) |
-| `atlas-mcp` | **8792** | `https://<host>:8792/mcp` | `atlas-mcp-https` | ATLAS on its own: inventories |
-| `rudder-mcp` | **8793** | `https://<host>:8793/mcp` | `rudder-mcp-https` | RUDDER on its own: device reads and changes |
-| change pages | 8790 | `https://<host>:8790/c/...` | inside `rudder-scheduler` | read-only ticket pages, same CA, no login (the link is the key) ([APPROVALS.md](APPROVALS.md)) |
+| `atlas-mcp` | **8793** | `https://<host>:8793/mcp` | `atlas-mcp-https` | ATLAS on its own: inventories |
+| `rudder-mcp` | **8792** | `https://<host>:8792/mcp` | `rudder-mcp-https` | RUDDER on its own: device reads and changes |
+| change pages | 8794 | `https://<host>:8794/c/...` | inside `rudder-scheduler` | read-only ticket pages, same CA, no login (the link is the key) ([APPROVALS.md](APPROVALS.md)) |
 
 Most setups need only 8791. The servers run on FastMCP's streamable HTTP inside uvicorn (the same stack
 as a FastAPI app), with NAVIGATOR's gate in front (`navigator_gate`).
@@ -24,7 +24,7 @@ as a FastAPI app), with NAVIGATOR's gate in front (`navigator_gate`).
   (mode 600). It is **not** a device credential: ATLAS's credentials stay in the ATLAS vault.
   Clients send `Authorization: Bearer <user>.<password>` (HTTP Basic also works).
 - **Roles.** `admin`: every tool. `engineer`: every tool except committing inventory changes
-  (`inventory_edit` on 8791, `interview_commit` on 8792); engineers do not even see those tools. Changes to
+  (`inventory_edit` on 8791, `interview_commit` on 8793); engineers do not even see those tools. Changes to
   devices still need `!pushok` in the approval channel, whoever asks.
 - **Failed logins.** Ten from one address in five minutes block that address for five minutes (HTTP 429).
 - **Refused starts.** A server will not start without a user, without a certificate, or (with `--no-tls`) on
@@ -49,7 +49,7 @@ certificate and a first admin user. Settings in `navigator.yml` (defaults shown)
 ```yaml
 HTTP:
   BIND: 0.0.0.0                                # an address to listen on; 0.0.0.0 = all
-  PORTS: {NAVIGATOR: 8791, ATLAS: 8792, RUDDER: 8793}
+  PORTS: {NAVIGATOR: 8791, ATLAS: 8793, RUDDER: 8792}
 ```
 
 | Later | Command |
@@ -58,6 +58,9 @@ HTTP:
 | a lost password | `navigator-setup user reset <name>` (the old one still works for up to 10 minutes) |
 | change a role / remove a user | `navigator-setup user role <name> admin` / `navigator-setup user remove <name>` |
 | list users | `navigator-setup user list` |
+| one user, their chat accounts and inventory access | `navigator-setup user show <name>` |
+| per-inventory access (NONE / RO / RW / FULL) | `navigator-setup user access <name> INV=RO ...` |
+| link a Slack or Telegram account (the chat bot acts as the user) | `navigator-setup user chat <name> --slack <ID>` ([Chat users](CHAT_USERS.md)) |
 | a new certificate (new name, or before it expires) | `navigator-setup tls renew [--name ...]`, then restart the `*-https` units |
 | check the certificate | `navigator-setup tls show` |
 

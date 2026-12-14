@@ -1,8 +1,8 @@
 """navigator_gate: HTTPS and logins for the three MCP servers when they run over HTTP (decision #147).
 
   navigator-mcp --serve   https://<host>:8791/mcp      the front door (all tools)
-  atlas-mcp --serve       https://<host>:8792/mcp      ATLAS on its own (inventory)
-  rudder-mcp --serve      https://<host>:8793/mcp      RUDDER on its own (devices, changes)
+  atlas-mcp --serve       https://<host>:8793/mcp      ATLAS on its own (inventory)
+  rudder-mcp --serve      https://<host>:8792/mcp      RUDDER on its own (devices, changes)
 
 - TLS: a self-signed CA made on the host (tls.py); the server certificate is signed by it. Clients trust the
   CA file (ca.pem), not each certificate.

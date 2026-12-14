@@ -39,7 +39,7 @@ or a change goes through these steps first:
 - **Connection method per call:** `via=pyats` or `via=ssh` for one read, `compare` to run two side by side with timing, errors and a diff, `raw` for the device's own text, `debug` for the connection log with credentials removed.
 - **Approval for every change:** a person gets the devices, the diff and a one-time code on Telegram or Slack (or any platform the host has: its own `/pushok` handler calls `rudder-approve`), and answers `/pushok CODE` there. The code is bound to the exact devices, lines and config hash. Only a person approves: no tool lets a model approve. Scheduled changes are approved in advance and get a 30-second notice with a stop code.
 - **One result per ticket:** RUDDER posts the result once to the approval channel and once to the chat thread; results a model types itself are removed by the host plugin. A line the device refused is never dropped silently: the request and the change page show it as `NOT in this change`.
-- **Change pages and retention:** a read-only page per ticket (HTTPS on TCP 8790, the local CA); finished tickets, pages and baseline records are kept 90 days and cleaned up daily at 02:00; the audit log is never trimmed. A ticket cut off by a crash is marked `interrupted` and reported.
+- **Change pages and retention:** a read-only page per ticket (HTTPS on TCP 8794, the local CA); finished tickets, pages and baseline records are kept 90 days and cleaned up daily at 02:00; the audit log is never trimmed. A ticket cut off by a crash is marked `interrupted` and reported.
 - **No AI model inside:** RUDDER is plain Python.
 
 ## Layer 3: NAVIGATOR (the front door and the engineer)
@@ -85,7 +85,7 @@ NAVIGATOR is organised two more ways ([ROLES_AND_PACKS.md](ROLES_AND_PACKS.md)):
 3. ATLAS and RUDDER are plain Python, with no AI model inside.
 4. Every device change is a ticket a person approves with `/pushok` outside the chat.
 5. A read never changes a device, including through the libraries underneath.
-6. Independent of any one agent host: plain MCP (stdio, or HTTPS with logins on 8791-8793), no host-specific code.
+6. Independent of any one agent host: plain MCP (stdio, or HTTPS with logins on 8791-8792), no host-specific code.
 
 ## Status
 

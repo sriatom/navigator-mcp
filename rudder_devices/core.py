@@ -25,6 +25,61 @@ def _norm(cmd: str) -> str:
 # LAB_ANY_SHOW: a plain show command. No pipes, redirects, command chaining or shell characters.
 SAFE_SHOW = re.compile(r"^show(\s+[A-Za-z0-9_./:,\-]+)+$", re.I)
 
+# ANY_READ (rudder.yml, default "all"): any read command may run, on every platform, without being on the list:
+# show / ping / traceroute, optionally piped through output filters. Nothing that writes, chains or escapes:
+# no redirect / tee / append / save pipes, no ; & ` < > $( or newlines, no other verb (configure, clear, copy,
+# reload, debug, request, bash...). clear commands are tickets with /pushok (change action=run).
+READ_VERBS = {"show", "sh", "sho", "ping", "traceroute", "trace"}
+READ_FILTERS = {"include", "inc", "incl", "in", "i", "exclude", "exc", "excl", "ex", "e", "begin", "beg", "be", "b",
+                "section", "sec", "s", "count", "json", "json-pretty", "xml", "display", "match", "except", "find",
+                "no-more", "last", "grep", "egrep", "head", "tail", "nz", "wc", "trim", "context", "sort", "uniq",
+                "resolve", "hold", "lines"}
+_DISPLAY_OK = {"json", "xml", "set", "inheritance", "detail", "omit", "changed"}
+_WRITE_WORDS = {"redirect", "tee", "append", "save", "out", "copy", "cp", "write", "bash", "python", "run",
+                "request", "delete", "rm", "reload"}
+_HEAD = re.compile(r"^[A-Za-z][A-Za-z\-]*(\s+[A-Za-z0-9_./:,\-*@#%=+]+)*$")
+_FILTER_ARG = re.compile(r"^[A-Za-z0-9_./:,\-*+?^$()\[\]{}=@#%~ ]*$")
+_FORBIDDEN = re.compile(r"[;&`<>\n\r\\]|\$\(")
+
+
+def read_refusal(cmd: str) -> str | None:
+    """Why a command is not a safe read (None = it is one): see ANY_READ above."""
+    c = " ".join(str(cmd or "").split())
+    if not c:
+        return "empty command"
+    if _FORBIDDEN.search(str(cmd)):
+        return "redirects, command chaining and shell characters are not allowed"
+    # a pipe has a space on at least one side; a | inside a word is a regex alternation (include CRC|errors)
+    head, *pipes = [p.strip() for p in re.split(r"\s+\|\s*|\s*\|\s+", c)]
+    verb = head.split()[0].lower() if head else ""
+    if verb not in READ_VERBS:
+        return (f"'{verb}' is not a read command (only show, ping, traceroute); clear commands are a ticket "
+                f"(change action=run, approved with /pushok); configuration is a change ticket")
+    if not _HEAD.match(head):
+        return "unexpected characters in the command"
+    if verb in ("ping", "traceroute", "trace"):
+        low = head.lower()
+        if re.search(r"\bflood\b|(^|\s)-f(\s|$)", low):
+            return "flood ping is not allowed"
+        m = re.search(r"\b(repeat|count|-c)\s+(\d+)", low)
+        if m and int(m.group(2)) > 1000:
+            return "at most 1000 pings"
+    for p in pipes:
+        words = p.split()
+        if not words:
+            return "empty pipe"
+        f = words[0].lower()
+        if f not in READ_FILTERS:
+            return f"'| {words[0]}' is not an output filter (redirect, tee, append, save... are not allowed)"
+        if f == "display" and (len(words) < 2 or words[1].lower() not in _DISPLAY_OK):
+            return "'| display' only with json, xml, set, inheritance, detail"
+        arg = " ".join(words[1:])
+        if not _FILTER_ARG.match(arg.replace("|", "")):
+            return "unexpected characters in the filter"
+        if any(x.lower() in _WRITE_WORDS for x in re.split(r"[|\s]+", arg)):
+            return "a write word inside a filter (redirect, tee, append, save...) is not allowed"
+    return None
+
 
 def resolve_commands(allow: dict[str, list[str]], category: str | None, commands: list[str] | None,
                      platform_id: str, any_show: bool = False) -> list[str]:
@@ -42,13 +97,15 @@ def resolve_commands(allow: dict[str, list[str]], category: str | None, commands
     if commands:
         listed = {_norm(c): c for cs in allow.values() for c in cs}
         free = {_norm(c): " ".join(str(c).split()) for c in commands
-                if any_show and _norm(c) not in listed and SAFE_SHOW.match(" ".join(str(c).split()))}
+                if any_show and _norm(c) not in listed and read_refusal(c) is None}
         bad = [c for c in commands if _norm(c) not in listed and _norm(c) not in free]
         if bad:
+            why = "; ".join(f"{c} ({read_refusal(c)})" for c in bad if read_refusal(c)) if any_show else ""
             raise RudderError(f"not on the {platform_id} command list: {'; '.join(bad)}. "
-                              f"Use command_list on ATLAS to see what is allowed"
-                              + ("" if any_show else "; in a lab inventory the host can allow any plain "
-                                                     "show command (LAB_ANY_SHOW in rudder.yml)"))
+                              + (f"Not a safe read: {why}" if why else
+                                 "Use command_list on ATLAS to see what is allowed")
+                              + ("" if any_show else "; the host can allow any read command (ANY_READ in "
+                                                     "rudder.yml; LAB_ANY_SHOW for lab inventories only)"))
         wanted += [listed.get(_norm(c)) or free[_norm(c)] for c in commands]
     if not wanted:
         raise RudderError("give a category or a list of commands")
@@ -113,6 +170,12 @@ class Rudder:
     def is_lab(self, inventory: str) -> bool:
         return inv_key(inventory) in self.s.lab_inventories
 
+    def any_read(self, inventory: str) -> bool:
+        """ANY_READ: all (default) = any safe read command everywhere; labs = in LAB_INVENTORIES only; off = the
+        list only. LAB_ANY_SHOW: true still opens it for labs when ANY_READ is off."""
+        mode = getattr(self.s, "any_read", "all")
+        return mode == "all" or ((mode == "labs" or self.s.lab_any_show) and self.is_lab(inventory))
+
     def _plan(self, dev: dict, category, commands, via=None, raw=False, debug=False, any_show=False):
         """(record as used, platform, adapter, commands) or a reason it cannot be read."""
         try:
@@ -161,7 +224,7 @@ class Rudder:
             except ValueError as e:
                 raise RudderError(str(e)) from None
         recs = self._devices(inventory, devices, groups, filters)
-        any_show = self.s.lab_any_show and self.is_lab(inventory)
+        any_show = self.any_read(inventory)
         run = Run(self.s.records_path, {"consumer": self.s.consumer, "inventory": inventory,
                                         "category": category, "commands": commands, "via": via, "raw": raw})
         plans = [self._plan(d, category, commands, via, raw, debug, any_show) for d in recs]

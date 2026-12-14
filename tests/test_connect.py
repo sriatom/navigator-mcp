@@ -30,6 +30,7 @@ def hermes_home(tmp_path, monkeypatch):
     (h / "profiles" / "navigator").mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(h))
     monkeypatch.setenv("NAVIGATOR_HOME", str(REPO))
+    monkeypatch.setenv("NAVIGATOR_CHAT_KEY", str(tmp_path / "chat.key"))
     monkeypatch.setattr(connect, "_restart", lambda out, no: out.append("gateway: (test)"))
     return h
 

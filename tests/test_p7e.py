@@ -122,7 +122,7 @@ def test_refused_line_is_flagged_when_left_out(ch):  # noqa: F811
 def test_refused_line_is_a_failed_change_needing_attention(ch):  # noqa: F811
     ch["sw"].__class__ = RefusingSwitch
     ch["chan"].reply_profiles = {"netclaw"}
-    ch["s"].approval.update(WEB_BIND="127.0.0.1:8790")
+    ch["s"].approval.update(WEB_BIND="127.0.0.1:8794")
     before = len(ch["sent"])
     r = propose(ch, lines=OSPF, reply_to="netclaw/slack:C0CFU074Z7U:1794771577.473219",
                 description="Loopback10 description and OSPF point-to-point")

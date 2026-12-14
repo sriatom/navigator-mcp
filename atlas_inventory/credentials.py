@@ -86,8 +86,11 @@ def infer_type(fields: set[str]) -> str:
     return "LOGIN"
 
 
-def missing_fields(ctype: str, fields: set[str]) -> tuple[str, ...]:
-    """Required fields not set, for the closest requirement set. Unknown types: nothing checked."""
+def missing_fields(ctype: str, fields: set[str], pending: bool = False) -> tuple[str, ...]:
+    """Required fields not set, for the closest requirement set. Unknown types: nothing checked.
+    pending: a LOGIN made without its password (PENDING) needs only USERNAME."""
+    if pending and ctype == "LOGIN":
+        return () if "USERNAME" in fields else ("USERNAME",)
     options = CREDENTIAL_TYPES.get(ctype)
     if not options:
         return ()

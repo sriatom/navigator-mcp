@@ -65,9 +65,25 @@ def _clip(lines: list[str]) -> str:
     return "\n".join(lines)
 
 
+def _http_user() -> str | None:
+    """The logged-in user when this server runs behind the NAVIGATOR gate (HTTPS); None on stdio (the host)."""
+    try:
+        from navigator_gate.gate import _who
+        u = _who()[0]
+    except Exception:                                    # noqa: BLE001  (no gate installed or no request)
+        return None
+    return None if u in ("stdio", "?", "") else u
+
+
 def _names(cfg: config.Config) -> list[str]:
-    """Inventory names this consumer may use."""
-    return [n for n in inventory.list_names(cfg.data_path) if consumers.allowed_inventory(cfg, n)]
+    """Inventory names this consumer may use, and, behind the gate, that the logged-in user may see
+    (navigator_gate.inventories: the same answer the console and CHART give)."""
+    names = [n for n in inventory.list_names(cfg.data_path) if consumers.allowed_inventory(cfg, n)]
+    who = _http_user()
+    if who:
+        from navigator_gate import inventories as shared
+        names = shared.visible(who, names)
+    return names
 
 
 def _path(cfg: config.Config, name: str):
@@ -80,6 +96,12 @@ def _path(cfg: config.Config, name: str):
         raise ToolError(str(e)) from None
     if not consumers.allowed_inventory(cfg, path.stem):
         raise ToolError(f"inventory {name!r} is not available to consumer {cfg.consumer}")
+    who = _http_user()
+    if who:
+        from navigator_gate import inventories as shared
+        why = shared.refusal(who, path.stem)
+        if why:
+            raise ToolError(why)
     return path
 
 
@@ -338,6 +360,7 @@ def interview_start(topic: str, inventory: str | None = None, record_type: str =
     topic: inventory_new | record_add | record_edit | record_remove | bulk_import | bulk_edit |
            inventory_restore | credential_new | credential_update | credential_remove |
            source_import (devices from NetBox / Nautobot, once) | inventory_sync (that source again)
+           (inventory_delete is host-only: the NAVIGATOR console)
     inventory: the inventory (record_*, bulk_*, inventory_restore, source_import, inventory_sync). record_type: DEVICE,
     CONTROLLER or OOB. name: the record (record_edit/remove). tag: the credential (credential_update/remove).
     Returns the draft id and the next questions: ask the user, then call interview_answer.

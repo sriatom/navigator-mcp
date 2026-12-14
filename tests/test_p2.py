@@ -130,6 +130,29 @@ def test_edit_remove_and_restore(vault):
     assert yaml.safe_load(p.read_text()) == yaml.safe_load(original)
 
 
+def test_inventory_delete_and_restore(vault):
+    p = vault / "INVENTORY_FAB.yml"
+    original = p.read_text()
+    with pytest.raises(iv.InterviewError, match="only on the host"):
+        iv.start(cfg(), "inventory_delete", host=False, inventory_name="FAB")
+    d = iv.start(cfg(), "inventory_delete", host=True, inventory_name="FAB")
+    _, probs = iv.answer(cfg(), d["id"], {"CONFIRM": "WRONG"}, host=True)
+    assert probs and "FAB" in probs[0]
+    iv.cancel(cfg(), d["id"])
+    did, pv = run("inventory_delete", {"CONFIRM": "fab"}, inventory_name="FAB")
+    assert pv["errors"] == [] and pv["commit_code"] and "delete inventory INVENTORY_FAB" in pv["summary"][0]
+    assert "deleted" in pv["diff"]
+    out = iv.commit(cfg(), did, pv["commit_code"], host=True)
+    assert not p.exists() and any("deleted INVENTORY_FAB.yml" in o for o in out)
+    assert "INVENTORY_FAB" not in inventory.list_names(vault)
+    assert "interview:inventory_delete" in (cfg().state_path / "audit.log").read_text()
+    newest = store.list_versions(cfg(), p)[0].stem
+    did, pv = run("inventory_restore", {"VERSION": newest}, inventory_name="FAB")
+    assert pv["errors"] == []
+    iv.commit(cfg(), did, pv["commit_code"], host=True)
+    assert p.read_text() == original
+
+
 def test_bulk_import_csv(vault):
     data = ("DEVICE_NAME,DEVICE_ADDR,OS,CREDENTIAL,PRODUCTION,SITE,ROLE\n"
             "B1,10.2.0.1,nxos,FAB,no,DC1,\"SPINE\"\n"

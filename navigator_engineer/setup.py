@@ -8,7 +8,7 @@
   navigator-setup test-approval         send a test code the current way and wait for the /pushok
   navigator-setup tls init|renew|show   the local CA and the HTTPS certificate of the HTTP MCP servers
   navigator-setup user add|reset|role|remove|list   HTTP users (admin | engineer), random passwords
-  navigator-setup http show             URLs (8791-8793) and how to connect a remote client
+  navigator-setup http show             URLs (8791-8792) and how to connect a remote client
   APPROVE.* keys (set / add / remove): rudder-approve's config (~/.config/rudder/approve.yml) for hosts whose
   own /pushok handler calls rudder-approve: APPROVE.PLATFORMS, APPROVE.CHANNELS (platform=ID, ...),
   APPROVE.APPROVERS, APPROVE.APPROVAL_DIR, APPROVE.LOG. An empty APPROVE.PLATFORMS turns it off.
@@ -203,14 +203,14 @@ def normalize_approval(cfg: dict) -> dict:
     if bind:
         m = BIND_RE.match(bind)
         if not m or not 1024 <= int(m.group(3)) <= 65535:
-            raise SetupError("APPROVAL.WEB_BIND: host:port to serve change pages on, e.g. 192.0.2.240:8790 "
+            raise SetupError("APPROVAL.WEB_BIND: host:port to serve change pages on, e.g. 192.0.2.240:8794 "
                              "(port 1024-65535); empty = no pages")
         if m.group(1) in ("0.0.0.0", "::"):
             raise SetupError("APPROVAL.WEB_BIND: give one address (e.g. the LAN address), not 0.0.0.0")
     out["WEB_BIND"] = bind
     url = str(out.get("WEB_URL") or "").strip().rstrip("/")
     if url and not re.match(r"^https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~/-]*)?$", url):
-        raise SetupError("APPROVAL.WEB_URL: the base address the links use, e.g. http://navhost.example:8790")
+        raise SetupError("APPROVAL.WEB_URL: the base address the links use, e.g. http://navhost.example:8794")
     out["WEB_URL"] = url
     from rudder_devices import web as rweb
     mode = str(out.get("WEB_TLS") or "auto").strip().lower()
@@ -1085,11 +1085,11 @@ def recovery_step(q, out=print, secret_ask=None) -> list[str]:
 
 
 def https_step(q, out=print) -> list[str]:
-    """Interview: HTTPS access for remote MCP clients (ports 8791-8793): the local CA and a first admin user."""
+    """Interview: HTTPS access for remote MCP clients (ports 8791-8792): the local CA and a first admin user."""
     from navigator_gate import tls, users
     from navigator_gate.cli import _show_password
     ready = tls.info().get("ready")
-    a = q("HTTPS: let MCP clients on other machines connect over HTTPS with a login (ports 8791-8793)? yes/no",
+    a = q("HTTPS: let MCP clients on other machines connect over HTTPS with a login (ports 8791-8792)? yes/no",
           "yes" if ready else "no").strip().lower()
     if a not in ("y", "yes"):
         return []

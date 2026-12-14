@@ -29,7 +29,7 @@ def test_eos_comes_from_the_pack_not_the_generated_file():
     for name in ("EOS", "arista_eos", "ARISTA-EOS", "aristaeos"):
         p = c.platform(name)
         assert p["ID"] == "EOS" and p["pack"] == "arista" and p["reads"] == p["writes"] == "native:eapi"
-    assert sum(len(v) for v in c.commands_for("EOS").values()) == 95
+    assert sum(len(v) for v in c.commands_for("EOS").values()) == 108
 
 
 def test_a_turned_off_pack_is_gone(monkeypatch):
@@ -71,7 +71,7 @@ def test_cisco_pack_platforms_and_commands():
     gen = yaml.safe_load((CAT / "PLATFORMS.yml").read_text())["PLATFORMS"]
     assert not {"IOSXE", "NXOS", "VIPTELA", "CISCO_VIPTELA"} & set(gen)
     counts = {pid: sum(len(v) for v in c.commands_for(pid).values()) for pid in ("IOSXE", "NXOS", "VIPTELA")}
-    assert counts == {"IOSXE": 170, "NXOS": 147, "VIPTELA": 20}
+    assert counts == {"IOSXE": 208, "NXOS": 186, "VIPTELA": 20}
 
 
 def test_old_module_names_are_the_pack_modules():

@@ -40,12 +40,12 @@ from . import config, consumers, credentials, inventory, source, store, vault, y
 
 DRAFT_TTL = 7 * 24 * 3600
 TOPICS = ("inventory_new", "record_add", "record_edit", "record_remove", "bulk_import", "bulk_edit",
-          "inventory_restore", "credential_new", "credential_update", "credential_remove",
+          "inventory_restore", "inventory_delete", "credential_new", "credential_update", "credential_remove",
           "consumer_access", "source_import", "inventory_sync")
 SOURCE_TOPICS = ("source_import", "inventory_sync")          # NetBox / Nautobot (source.py, decision #160)
-SOURCE_ANSWERS = ("hand", "netbox", "nautobot", "file")
-FILTER_KEYS = ("site", "location", "tag", "role", "status", "platform", "tenant", "q")
-HOST_ONLY_TOPICS = {"consumer_access"}
+SOURCE_ANSWERS = ("hand", "netbox", "nautobot", "cvp", "cvaas", "netbrain", "file")
+FILTER_KEYS = ("site", "location", "tag", "role", "status", "platform", "tenant", "q", "name", "group", "streaming")
+HOST_ONLY_TOPICS = {"consumer_access", "inventory_delete"}   # who may use what; deleting an inventory
 LATER_TOPICS = {"setup": "the setup interview belongs to NAVIGATOR (phase P7)"}
 NOT_SECRET = {"USERNAME", "AUTH_USER"}       # typed in chat is fine; still stored encrypted
 DEFAULT_PORTS = {"SSH": 22, "TELNET": 23, "EAPI": 443, "HTTPS": 443, "API": 443, "XML_API": 443,
@@ -312,6 +312,13 @@ def _check_ctype(v, c: Ctx) -> str:
     return t
 
 
+def _check_delete(v, c: Ctx) -> str:
+    n = re.sub(r"^INVENTORY_", "", str(v).strip().upper())
+    if n != c.target.get("inventory"):
+        raise InterviewError(f"type the inventory's name, {c.target.get('inventory')}, to delete it")
+    return n
+
+
 def _check_version(v, c: Ctx) -> str:
     names = [p.stem for p in store.list_versions(c.cfg, c.inv_path())]
     s = str(v).strip().removesuffix(".yml")
@@ -491,14 +498,14 @@ def _cur_source(c: Ctx) -> dict:
 def _check_kind(v, c: Ctx) -> str:
     s = str(v or "").strip().lower()
     if s not in source.KINDS:
-        raise InterviewError("SOURCE is netbox or nautobot (by hand: record_add; a file: bulk_import)")
+        raise InterviewError(f"SOURCE is one of {', '.join(source.KINDS)} (by hand: record_add; a file: bulk_import)")
     return s
 
 
 def _check_filter(v, c: Ctx) -> dict:
     if v in (None, "", "-", {}):
         return {}
-    out = {k.lower(): x for k, x in _pairs(v).items()}
+    out = {k.lower(): x for k, x in (v.items() if isinstance(v, dict) else _pairs(v).items())}
     bad = [k for k in out if k not in FILTER_KEYS]
     if bad:
         raise InterviewError(f"FILTER keys: {', '.join(FILTER_KEYS)} (not {', '.join(bad)})")
@@ -531,12 +538,18 @@ def _check_cred_map(v, c: Ctx) -> str:
 def _source_q() -> list[Q]:
     cur = lambda c, k, d=None: _cur_source(c).get(k, d)  # noqa: E731
     return [
-        Q("SOURCE", "Where is your device list: netbox or nautobot?", True, _check_kind,
+        Q("SOURCE", "Where is your device list: netbox, nautobot, cvp, cvaas (CloudVision) or netbrain?", True,
+          _check_kind,
           lambda c: cur(c, "TYPE"), lambda c: list(source.KINDS)),
         Q("URL", "Its URL (https://host[:port])?", True, lambda v, c: _url(v), lambda c: cur(c, "URL")),
         Q("AUTH_CREDENTIAL", "The credential tag holding its API token (TYPE API_TOKEN; create it first with "
-                             "credential_new and set API_KEY on the host)?", True, _check_cred_ref,
+                             "credential_new and set API_KEY on the host); for netbrain a LOGIN credential "
+                             "(USERNAME, LOGIN_PASSWORD)?", True, _check_cred_ref,
           lambda c: cur(c, "AUTH_CREDENTIAL")),
+        Q("TENANT", "NetBrain only: tenant name ('-' = the only one)?", check=_opt_text,
+          default=lambda c: cur(c, "TENANT")),
+        Q("DOMAIN", "NetBrain only: domain name ('-' = the only one)?", check=_opt_text,
+          default=lambda c: cur(c, "DOMAIN")),
         Q("VERIFY_TLS", "Check its TLS certificate? (yes/no)", True, lambda v, c: _bool(v),
           lambda c: cur(c, "VERIFY_TLS", True)),
         Q("FILTER", f"Only some devices? key=value pairs ({', '.join(FILTER_KEYS)}), e.g. site=hq, tag=lab; "
@@ -546,7 +559,51 @@ def _source_q() -> list[Q]:
         Q("CRED_MAP", "Which credential tag each device logs in with, first match wins: ROLE:LEAF=FAB, "
                       "SITE:HQ=LAB_EOS, TAG:lab=LAB_EOS, PLATFORM:PANOS=LAB_PANOS, *=DEFAULT_TAG", True,
           _check_cred_map, lambda c: cur(c, "CRED_MAP")),
+        Q("EXCLUDE", "Devices to leave out (deselected): source ids, comma separated (e.g. cvp:JPE123); "
+                     "'-' = none", check=_check_ids, default=lambda c: cur(c, "EXCLUDE")),
+        Q("NEW_DEVICES", "New devices found later: add them at once (add), or wait for an OK (review)?",
+          check=_check_policy, default=lambda c: cur(c, "NEW_DEVICES", "add"),
+          choices=lambda c: list(source.NEW_POLICIES)),
+        Q("SYNC_HOURS", "Sync automatically every how many hours? (0 = only when asked)", check=_check_hours,
+          default=lambda c: cur(c, "SYNC_HOURS", 0)),
+        Q("APPROVE", "New devices to add now although NEW_DEVICES is review: source ids ('-' = none)",
+          check=_check_ids, default=lambda c: []),
     ]
+
+
+def _opt_text(v, c) -> str:
+    s = str(v or "").strip()
+    return "" if s == "-" else s[:200]
+
+
+def _check_ids(v, c) -> list[str]:
+    if v in (None, "", "-", []):
+        return []
+    items = v if isinstance(v, list) else [x for x in re.split(r"[,\s]+", str(v)) if x]
+    out = []
+    for x in items:
+        x = str(x).strip()
+        if not re.match(r"^[a-z]+:[A-Za-z0-9._:/-]{1,120}$", x):
+            raise InterviewError(f"{x!r} is not a source id (kind:id, e.g. cvp:JPE123)")
+        out.append(x)
+    return sorted(set(out))
+
+
+def _check_policy(v, c) -> str:
+    s = str(v or "add").strip().lower()
+    if s not in source.NEW_POLICIES:
+        raise InterviewError(f"NEW_DEVICES: {' or '.join(source.NEW_POLICIES)}")
+    return s
+
+
+def _check_hours(v, c) -> int:
+    try:
+        n = int(str(v).strip() or 0)
+    except ValueError:
+        raise InterviewError("SYNC_HOURS: a whole number of hours (0 = off)") from None
+    if n < 0 or n > 24 * 30:
+        raise InterviewError("SYNC_HOURS: 0 to 720")
+    return n
 
 
 RECORD_QUESTIONS = {"DEVICE": _device_q, "CONTROLLER": _controller_q, "OOB": _oob_q}
@@ -574,6 +631,9 @@ def _credential_q(new: bool) -> list[Q]:
            Q("USERNAME", "User name? (not a secret, but stored encrypted)",
              required=lambda c, new=new: new and _ctype(c) == "LOGIN",
              check=lambda v, c: str(v), when=lambda c: _ctype(c) in ("LOGIN", "SNMP", "API_TOKEN")),
+           Q("PENDING", "No password yet, it is set later on the host (e.g. a device list from an offline "
+                        "collection)? (yes/no)", check=lambda v, c: _bool(v), when=lambda c: _ctype(c) == "LOGIN",
+             default=lambda c: _cur_or(c, "PENDING", False)),
            Q("AUTH_USER", "SMTP user?", required=new, check=lambda v, c: str(v), when=lambda c: _ctype(c) == "SMTP"),
            Q("HOST", "SMTP host?", required=new, check=lambda v, c: _addr(v), when=lambda c: _ctype(c) == "SMTP",
              default=lambda c: _cur_or(c, "HOST")),
@@ -586,7 +646,8 @@ def _credential_q(new: bool) -> list[Q]:
     for t, fields in SECRET_FIELDS_BY_TYPE.items():
         for f, req in fields:
             qs.append(Q(f, f"{f} (secret: set it on the host with atlas-interview secret)",
-                        required=new and req, secret=True, when=lambda c, t=t: _ctype(c) == t))
+                        required=(lambda c, r=new and req: r and not _bool(_answer(c, "PENDING", False) or False))
+                        if t == "LOGIN" else new and req, secret=True, when=lambda c, t=t: _ctype(c) == t))
     if not new:
         qs.append(Q("IS_ENABLED", "Enabled? (yes/no)", check=lambda v, c: _bool(v),
                     default=lambda c: _cur_or(c, "IS_ENABLED", True)))
@@ -608,7 +669,8 @@ def questions(c: Ctx) -> list[Q]:
     if topic == "source_import":
         return _source_q()
     if topic == "inventory_sync":
-        return []
+        return [Q("APPROVE", "New devices to add now although NEW_DEVICES is review: source ids ('-' = none)",
+                  check=_check_ids, default=lambda c: [])]
     if topic in ("record_add", "record_edit"):
         return [q for q in RECORD_QUESTIONS[rt]() if q.name not in (
             ("DEVICE_NAME", "DEVICE_ID", "NAME") if topic == "record_edit" else ())]
@@ -624,6 +686,9 @@ def questions(c: Ctx) -> list[Q]:
                            "any OS name of a platform (e.g. PLATFORM=EOS, or PLATFORM=VIPTELA|IOSXE, SITE=HQ)",
                   True, _check_match),
                 Q("SET", "What to set? FIELD=value pairs (e.g. CREDENTIAL=LAB_EOS, PORT=443)", True, _check_set)]
+    if topic == "inventory_delete":
+        return [Q("CONFIRM", "Type the inventory's name to delete it (its last version is kept)", True,
+                  _check_delete)]
     if topic == "inventory_restore":
         return [Q("VERSION", "Which version?", True, _check_version,
                   choices=lambda c: [p.stem for p in store.list_versions(c.cfg, c.inv_path())][:20])]
@@ -717,6 +782,8 @@ def start(cfg: config.Config, topic: str, *, host: bool, inventory_name: str | N
         raise InterviewError(f"topic {topic}: {LATER_TOPICS[topic]}")
     if topic not in TOPICS:
         raise InterviewError(f"topic must be one of {', '.join(TOPICS)}")
+    if topic == "inventory_delete" and not host:
+        raise InterviewError("inventory_delete runs only on the host (the NAVIGATOR console or atlas-interview)")
     if topic in HOST_ONLY_TOPICS and not host:
         raise InterviewError(f"{topic} changes who may use what, so it runs only on the host: "
                              f"atlas-interview run {topic} --consumer NAME")
@@ -729,14 +796,14 @@ def start(cfg: config.Config, topic: str, *, host: bool, inventory_name: str | N
          "target": {"record_type": rtype}}
     c = _ctx(cfg, d, host)
     if topic in ("record_add", "record_edit", "record_remove", "bulk_import", "bulk_edit", "inventory_restore",
-                 *SOURCE_TOPICS):
+                 "inventory_delete", *SOURCE_TOPICS):
         if topic in SOURCE_TOPICS and rtype != "DEVICE":
             raise InterviewError(f"{topic} imports devices only (record_type DEVICE)")
         if not inventory_name:
             raise InterviewError(f"{topic} needs inventory=<name>")
         path = c.inv_path(inventory_name)
-        if not path.is_file():
-            raise InterviewError(f"inventory {path.stem} not found")
+        if not path.is_file() and not (topic == "inventory_restore" and store.list_versions(cfg, path)):
+            raise InterviewError(f"inventory {path.stem} not found")    # a deleted one can still be restored
         if not host and not consumers.allowed_inventory(cfg, path.stem):
             raise InterviewError(f"inventory {path.stem} is not available to consumer {cfg.consumer}")
         d["target"]["inventory"] = path.stem.removeprefix("INVENTORY_")
@@ -939,6 +1006,7 @@ def _parse_bulk(c: Ctx) -> tuple[list[dict], list[str]]:
 class Change:
     files: dict[Path, str]                    # path -> new text (inventories, consumers file)
     cred_doc: dict | None = None              # new CREDENTIALS.yml document
+    remove: list[Path] = field(default_factory=list)   # inventories deleted (the last version is kept)
     summary: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -977,7 +1045,10 @@ def build(cfg: config.Config, d: dict, *, host: bool) -> Change:
         if topic == "source_import":
             src = {"TYPE": a["SOURCE"], "URL": a["URL"], "AUTH_CREDENTIAL": a["AUTH_CREDENTIAL"],
                    "VERIFY_TLS": a.get("VERIFY_TLS", True)}
-            src.update({k: a[k] for k in ("FILTER", "PLATFORM_MAP") if a.get(k)})
+            src.update({k: a[k] for k in ("FILTER", "PLATFORM_MAP", "TENANT", "DOMAIN", "EXCLUDE") if a.get(k)})
+            src["NEW_DEVICES"] = a.get("NEW_DEVICES") or "add"
+            if a.get("SYNC_HOURS"):
+                src["SYNC_HOURS"] = int(a["SYNC_HOURS"])
             src["CRED_MAP"] = a["CRED_MAP"]
             if src != meta.get("SOURCE"):
                 ch.summary.append(f"source: {src['TYPE']} {src['URL']}, token from {src['AUTH_CREDENTIAL']}, "
@@ -994,13 +1065,14 @@ def build(cfg: config.Config, d: dict, *, host: bool) -> Change:
         if devs is not None:
             try:
                 p = source.plan(doc.get("INVENTORY") or [], devs, src, c.cat, c.cred_tags(),
-                                meta.get("DEFAULTS") or {})
+                                meta.get("DEFAULTS") or {}, a.get("APPROVE"))
             except source.SourceError as e:
                 ch.errors.append(str(e))
             else:
                 doc["INVENTORY"] = p.records
                 ch.summary += p.summary(f"{src['TYPE']} ({len(devs)} device(s) read)")
-                ch.warnings += p.problems
+                ch.warnings += p.problems + list(getattr(s, "notes", []))
+                ch.pending = p.pending
                 ch.errors += p.errors
         text = _dump(doc)
         if text != path.read_text() and path.read_text().strip():
@@ -1009,6 +1081,20 @@ def build(cfg: config.Config, d: dict, *, host: bool) -> Change:
         rep = inventory.validate_text(text, credentials.tags(cfg.credential_file), catalog=c.cat)
         ch.errors += rep.errors
         ch.warnings += [w for w in rep.warnings if "no records yet" not in w]
+
+    elif topic == "inventory_delete":
+        path = c.inv_path()
+        doc = c.inv_doc()
+        n = sum(len([r for r in doc.get(k) or [] if isinstance(r, dict)]) for k in set(inventory.RECORD_LISTS.values()))
+        meta = doc.get("META") if isinstance(doc.get("META"), dict) else {}
+        ch.remove.append(path)
+        ch.summary.append(f"delete inventory {path.stem} ({n} record(s)); its last version is kept: topic "
+                          f"inventory_restore with inventory={path.stem.removeprefix('INVENTORY_')} brings it back")
+        if (meta.get("DEFAULTS") or {}).get("PRODUCTION", True) is not False:
+            ch.warnings.append(f"{path.stem} is a production inventory")
+        if isinstance(meta.get("SOURCE"), dict):
+            ch.warnings.append("its source sync stops with it; the source's login (credential) stays")
+        ch.warnings.append("credentials, access levels and schedules that name it are left as they are")
 
     elif topic in ("record_add", "record_edit", "record_remove", "bulk_import", "bulk_edit", "inventory_restore"):
         path = c.inv_path()
@@ -1138,7 +1224,11 @@ def build(cfg: config.Config, d: dict, *, host: bool) -> Change:
                         entry[q.name] = v
                         changed.append(q.name)
             fields = {k for k, v in entry.items() if k not in vault.NON_SECRET_FIELDS and v not in (None, "")}
-            miss = credentials.missing_fields(str(entry.get("TYPE") or d.get("current_type") or "LOGIN"), fields)
+            if entry.get("PENDING") and fields & {"LOGIN_PASSWORD", "PASSWORD"}:
+                entry.pop("PENDING")                      # the password is set now: no longer pending
+                changed.append("PENDING cleared")
+            miss = credentials.missing_fields(str(entry.get("TYPE") or d.get("current_type") or "LOGIN"), fields,
+                                              pending=bool(entry.get("PENDING")))
             if miss:
                 ch.errors.append(f"{tag}: missing {', '.join(miss)}")
             ch.summary.append(f"{'new' if topic == 'credential_new' else 'update'} credential {tag}: "
@@ -1175,6 +1265,8 @@ def _code(d: dict, ch: Change) -> str:
     h.update(yaml.safe_dump({"a": d["answers"], "s": sorted(d["secrets"]), "b": d["base"]}).encode())
     for p, t in sorted(ch.files.items()):
         h.update(str(p).encode() + t.encode())
+    for p in sorted(ch.remove):
+        h.update(b"remove:" + str(p).encode())
     return h.hexdigest()[:6].upper()
 
 
@@ -1186,12 +1278,14 @@ def preview(cfg, did: str, *, host: bool) -> dict:
         old = p.read_text() if p.is_file() else ""
         diffs.append("".join(difflib.unified_diff(old.splitlines(True), text.splitlines(True),
                                                   f"{p.name} (now)", f"{p.name} (after)", n=2)))
+    for p in ch.remove:
+        diffs.append(f"{p.name}: deleted (its last version is kept; inventory_restore brings it back)")
     code = None if ch.errors else _code(d, ch)
     d["preview_code"] = code
     _save(cfg, d)
     return {"draft": did, "summary": ch.summary, "errors": ch.errors, "warnings": ch.warnings,
             "diff": "\n".join(x for x in diffs if x) or "(no file text changes shown; credential values are never shown)",
-            "commit_code": code,
+            "commit_code": code, "pending": list(getattr(ch, "pending", None) or []),
             "next": (f"Show this to the user. On their yes: interview_commit(draft='{did}', code='{code}')"
                      if code else "Fix the errors (interview_answer), then preview again.")}
 
@@ -1212,6 +1306,9 @@ def commit(cfg, did: str, code: str, *, host: bool) -> list[str]:
         expect = d["base"].get(p.name, None) if p.name in d["base"] else None
         store.write_versioned(cfg, p, text, d["who"], action, "; ".join(ch.summary), expect_digest=expect)
         done.append(f"wrote {p.name} (previous version kept)")
+    for p in ch.remove:
+        store.retire(cfg, p, d["who"], action, "; ".join(ch.summary), expect_digest=d["base"].get(p.name))
+        done.append(f"deleted {p.name} (last version kept)")
     if ch.cred_doc is not None:
         raw = ch.cred_doc
         need_key = any(isinstance(v, tuple) for _, e in vault._entries(raw) for v in e.values())

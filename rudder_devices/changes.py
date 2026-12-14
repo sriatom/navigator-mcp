@@ -11,6 +11,8 @@ apply     needs the approval decision for this ticket, then in stages (all or no
           2. every device: commit with a rollback point (EOS commit timer, Cisco checkpoint, PAN-OS file);
           3. every device: verify (and validate again when on);
           4. every device: confirm (and save).
+          With CHART installed, a before snapshot (devices + neighbours) is taken first and an after
+          snapshot with its diff once the apply finished (chart_hook.py); neither can stop the change.
           A failure in 1-3 rolls back every device already committed; devices not reached stay untouched.
           Only a failed confirm (rare: the timer ran out) can leave a partial result, reported as such.
 cancel    releases the locks and closes the approval.
@@ -37,7 +39,7 @@ try:
 except ImportError:                      # not on Windows; RUDDER runs on Linux hosts
     fcntl = None
 
-from . import adapters, approval, servicenow, validation
+from . import adapters, approval, chart_hook, execcmd, servicenow, validation
 from . import schedule as sched_mod
 from .atlas import Atlas, AtlasError
 from .config import Settings, inv_key
@@ -54,6 +56,11 @@ DENY = [r"^\s*reload\b", r"\berase\b", r"^\s*delete\b", r"^\s*format\b", r"^\s*b
         r"^\s*(no\s+)?line\s+vty\b", r"^\s*(no\s+)?feature\s+(ssh|nxapi)\b"]
 OPEN_STATES = ("waiting_approval", "approved")
 REFUSED_MIN = 60             # a line a device refused is remembered this long (left_out check)
+# Before the approval: the user sees what will change in the chat, not only on the change page (2026-12-04:
+# a 7-device OSPF ticket went to /pushok with only a prose summary in the thread).
+SHOW_DIFF_FIRST = ("First show the user what will change, in this chat: per device the diff (or the lines when the "
+                   "diff is empty) in a code block. Over about 40 lines: one device in full, the others as a table "
+                   "(device, lines added, lines removed) and the change page link. Never only a summary in words. ")
 INTERRUPTED_SEC = 1200       # a ticket 'applying' with no update this long was cut off by a crash / restart
 REFUSED_LINE_RE = re.compile(r"'([^'\n]{1,200})' failed")
 
@@ -410,6 +417,9 @@ class Changes:
             left = ("\n⚠️ NOT in this change (the device refused these lines in an earlier proposal):\n"
                     + "\n".join(f"  {x['line']}  ({x['why'][:120]})" for x in t["left_out"]))
         prod = (f"⚠️ PRODUCTION device(s): {', '.join(t['production'])}\n" if t.get("production") else "")
+        if t.get("mode") == "exec":
+            prod += ("⚡ EXEC commands (clear): they run once and cannot be rolled back\n"
+                     + (f"⚠️ WIDE IMPACT: {'; '.join(t['wide_impact'])}\n" if t.get("wide_impact") else ""))
         n_dev = len(t["devices"])
         how = ""
         if n_dev > 1:
@@ -820,6 +830,138 @@ class Changes:
                        + (f" scheduled {sc['at_text']}" if sc else ""))
         return self.status(tid)
 
+    # ------------------------------------------------------------------ exec (clear) tickets
+    def propose_exec(self, inventory: str, devices: list[str], commands: list[str], description: str,
+                     reply_to: str | None = None, requested_by: str | None = None, project: str | None = None,
+                     ticket_id: str | None = None, wait_min: int | None = None, at: str | None = None,
+                     timezone: str | None = None, notice_sec: int | None = None) -> dict:
+        """A ticket that runs exec-mode commands (clear ...) once, after the user's /pushok. Same approval,
+        expiry, schedule, locks and audit as a configuration change; no dry run, no rollback (a clear cannot be
+        undone), never the SHIP bypass."""
+        if not devices:
+            raise RudderError("name the devices")
+        try:
+            cmds = execcmd.check(commands)
+        except ValueError as e:
+            raise RudderError(str(e)) from None
+        ok = getattr(self.channel, "reply_ok", None)
+        reply_to = reply_to if (reply_to and ok and ok(reply_to)) else None
+        who = _person(requested_by)
+        if ticket_id and not TICKET_ID_RE.match(str(ticket_id)):
+            raise RudderError("ticket_id: letters, digits and . _ - only (up to 40), e.g. CHG0012345")
+        wait = _wait_min(wait_min, at)
+        sc = self._schedule_for(at, timezone, notice_sec) if at else None
+        try:
+            recs = self.atlas.records(inventory, names=devices)
+        except AtlasError as e:
+            raise RudderError(str(e)) from None
+        found = {r["DEVICE_NAME"].upper(): r for r in recs}
+        missing = [d for d in devices if d.upper() not in found]
+        if missing:
+            raise RudderError(f"not found (or disabled) in {inventory}: {', '.join(missing)}")
+        tid = time.strftime("C%Y%m%d-") + secrets.token_hex(3)
+        wide = [c for c in cmds if execcmd.WIDE.search(c)]
+        t = {"id": tid, "mode": "exec", "consumer": self.s.consumer, "inventory": inventory,
+             "description": description, "created": _now(), "expires": _now() + (wait * 60 if wait else self.ttl),
+             "state": "proposing", "session": f"rudder-{tid.lower()}", "lines": cmds, "verify_commands": [],
+             "expect": {}, "save": False, "devices": [], "approval": {}, "log": [],
+             "web_token": secrets.token_urlsafe(24)}
+        for k, v in (("reply_to", reply_to), ("requested_by", who), ("project", project and str(project)[:100]),
+                     ("ticket_id", ticket_id and str(ticket_id)), ("wait_min", wait)):
+            if v:
+                t[k] = v
+        if wide:
+            t["wide_impact"] = wide
+        if sc:
+            t["schedule"] = sc
+            t["expires"] = self._sched_expires(sc)
+        locked: list[str] = []
+        try:
+            for name in devices:
+                dev = found[name.upper()]
+                if dev.get("PRODUCTION"):
+                    t.setdefault("production", []).append(dev["DEVICE_NAME"])
+                plat = self.atlas.platform(dev.get("OS"))
+                ad, why = adapters.choose(plat, dev, self.s, self.factories)
+                if ad is None:
+                    raise RudderError(f"{dev['DEVICE_NAME']}: {why}")
+                if ad.name not in execcmd.EXEC_ADAPTERS:
+                    raise RudderError(f"{dev['DEVICE_NAME']}: exec commands are not supported through {ad.name}")
+                if not dev.get("CREDENTIAL"):
+                    raise RudderError(f"{dev['DEVICE_NAME']}: no credential tag this consumer may use")
+                self._lock(dev["DEVICE_NAME"], tid)
+                locked.append(dev["DEVICE_NAME"])
+                t["devices"].append({"device": dev["DEVICE_NAME"], "platform": plat["ID"], "adapter": ad.name,
+                                     "baseline_sha": "", "state": "pending",
+                                     "diff": "exec (not configuration), runs once, cannot be rolled back:\n"
+                                             + "\n".join(f"  > {c}" for c in cmds)})
+        except (RudderError, AtlasError) as e:
+            for d in locked:
+                p = self._lock_path(d)
+                if p.is_file() and p.read_text().strip() == tid:
+                    p.unlink(missing_ok=True)
+            raise RudderError(str(e)) from None
+        t["hash"] = self._hash(t)
+        t["state"] = "waiting_approval"
+        try:
+            t["approval"] = self.channel.request(f"RUDDER {tid}: {', '.join(devices)}",
+                                                 lambda code: self._message(t, code),
+                                                 **({"requester": who["id"]} if who.get("id") else {}))
+        except approval.ApprovalError as e:
+            self._unlock(t)
+            raise RudderError(str(e)) from None
+        self._save(t)
+        self._audit(t, f"proposed exec {', '.join(devices)}: {'; '.join(cmds)} hash {t['hash'][:12]}"
+                       + (f" by {_name(who)}" if who else "") + (f" scheduled {sc['at_text']}" if sc else ""))
+        return self.status(tid)
+
+    def _apply_exec(self, t: dict) -> str:
+        """Run the approved exec commands on each device in turn. Returns applied / partial / none_kept."""
+        done = 0
+        run = Run(self.s.records_path, {"consumer": self.s.consumer, "ticket": t["id"], "kind": "exec"})
+        status = {}
+        for d in t["devices"]:
+            dev = next(iter(self.atlas.records(t["inventory"], names=[d["device"]])), None)
+            if dev is None:
+                d["state"], d["error"] = "failed", f"{d['device']} is no longer in {t['inventory']}"
+                status[d["device"]] = {"status": "failed"}
+                continue
+            plat = self.atlas.platform(dev.get("OS"))
+            ad, why = adapters.choose(plat, dev, self.s, self.factories)
+            if ad is None or ad.name not in execcmd.EXEC_ADAPTERS:
+                d["state"], d["error"] = "failed", why or f"exec not supported through {ad.name}"
+                status[d["device"]] = {"status": "failed"}
+                continue
+            execcmd.prepare(ad)
+            cred = self.atlas.credential(dev["CREDENTIAL"])
+            d["state"] = "applying"
+            self._save(t)
+            try:
+                res = ad.run(dev, cred, _dev_lines(t, d))
+            except adapters.DeviceError as e:
+                d["state"], d["error"] = "failed", str(e)
+                self._log(t, d, f"exec failed: {e}")
+                status[d["device"]] = {"status": "failed"}
+                continue
+            finally:
+                cred.clear()
+            run.save(d["device"], res)
+            bad = [r for r in res if not r.get("ok")]
+            d["output"] = "\n".join(f"> {r['command']}\n{str(r.get('output') or r.get('error') or '')[:600]}"
+                                    for r in res)[:3000]
+            if bad:
+                d["state"], d["error"] = "failed", "; ".join(f"{r['command']}: {r.get('error')}" for r in bad)
+                self._log(t, d, f"the device refused: {d['error']}")
+            else:
+                d["state"] = "applied"
+                done += 1
+                self._log(t, d, f"ran {len(res)} exec command(s)")
+            status[d["device"]] = {"status": "ok" if not bad else "failed"}
+            self._save(t)
+        run.finish(status)
+        t["exec_record"] = str(run.path)
+        return "applied" if done == len(t["devices"]) else ("partial" if done else "none_kept")
+
     def _ship_bypass(self, t: dict, who: dict) -> bool:
         """APPROVAL.SHIP_ENGINEERS: user IDs (filled by the MCP host, never the model) whose changes run
         without /pushok, only in lab inventories (LAB_INVENTORIES), never scheduled, never on a PRODUCTION
@@ -874,6 +1016,8 @@ class Changes:
         sn = t.get("servicenow") or {}
         if sn.get("mode") == "gate":                # ...and the change request it is for
             body["change_request"] = [sn.get("number"), bool(sn.get("emergency"))]
+        if t.get("mode") == "exec":                 # an exec ticket can never be turned into a config change
+            body["mode"] = "exec"
         return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
 
     # ------------------------------------------------------------------ status / list / cancel
@@ -898,7 +1042,7 @@ class Changes:
         sc = t.get("schedule")
         where = t["approval"].get("where", "the approval channel") if t.get("approval") else "the approval channel"
         auto = sched_mod._truthy(sched_mod.settings(self.s).get("AUTO_APPLY"))
-        nxt = {"waiting_approval": f"Ask the user to approve on {where} "
+        nxt = {"waiting_approval": SHOW_DIFF_FIRST + f"Then ask the user to approve on {where} "
                                    f"(/pushok with the code sent there). Never ask for the code in chat."
                                    + (" RUDDER applies it by itself as soon as it is approved and sends the "
                                       "result there; check change status for the result." if auto else ""),
@@ -932,6 +1076,13 @@ class Changes:
         for k in ("ticket_id", "project", "decided_by", "result"):
             if t.get(k):
                 out[k] = t[k]
+        if t.get("mode") == "exec":
+            out["mode"] = "exec"
+            outs = {d["device"]: d["output"] for d in t["devices"] if d.get("output")}
+            if outs:
+                out["outputs"] = outs
+            if t["state"] == "applied":
+                out["next"] = "Ran on every device (exec commands; nothing to roll back). Outputs are in outputs."
         if t.get("result") == "partial":
             out["attention"] = True
             out["next"] = ("PARTIAL: some devices kept the change and others did not (a confirm failed after "
@@ -939,6 +1090,8 @@ class Changes:
                            "is retried.")
         if t.get("validation"):
             out["validation"] = {k: t["validation"][k] for k in ("validator", "status", "summary", "details")}
+        if t.get("chart"):
+            out["chart"] = t["chart"]
         if t.get("servicenow"):
             out["servicenow"] = dict(t["servicenow"])
             g = t["servicenow"]
@@ -1086,7 +1239,16 @@ class Changes:
             self.channel.close(t["approval"])            # an approval is used once
             self._save(t)
             self._audit(t, "apply started" + (" (scheduler)" if by_scheduler else ""))
+        ch = chart_hook.before(self.s, t)
+        if ch:
+            t["chart"] = ch
+            t["log"].append(f"{time.strftime('%H:%M:%S')} {chart_hook.line(ch)}")
+            self._save(t)
         result = self._apply_all(t)
+        if t.get("chart"):
+            t["chart"] = chart_hook.after(self.s, t)
+            t["log"].append(f"{time.strftime('%H:%M:%S')} {chart_hook.line(t['chart'])}")
+            self._audit(t, chart_hook.line(t["chart"]))
         t["result"] = result
         t["state"] = "applied" if result == "applied" else "failed"
         if result in ("partial", "applied_not_saved") or any(
@@ -1142,6 +1304,8 @@ class Changes:
         leaves the others untouched. Verifying only after every device is committed also lets checks that
         need both ends (an OSPF or BGP neighbour) pass. Returns applied / none_kept / partial /
         applied_not_saved."""
+        if t.get("mode") == "exec":
+            return self._apply_exec(t)
         devs = t["devices"]
         ctx: dict[str, dict] = {}
         committed: list[dict] = []

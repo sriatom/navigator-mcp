@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 
-DEFAULT_PORTS = {"NAVIGATOR": 8791, "ATLAS": 8792, "RUDDER": 8793}
+DEFAULT_PORTS = {"NAVIGATOR": 8791, "ATLAS": 8793, "RUDDER": 8792}
 DEFAULT_BIND = "0.0.0.0"
 
 

@@ -71,8 +71,7 @@ templates); `EXTRA_SKILLS` in `navigator.yml` only adds your own.
 
 **The front-door check** on every inventory, device, change and credential call: the project and its MODE (a
 project with an inventory works only on it; a LOCAL project's data never reaches a cloud model; records go to `<project>/RECORDS/DEVICES/` and a RUNLOG line),
-the consumer's inventories and tags (ATLAS), the platform's command allowlist (in a lab inventory
-`LAB_ANY_SHOW` can allow any plain `show …`), and writes only as tickets with `/pushok`.
+the consumer's inventories and tags (ATLAS), reads (any `show` / `ping` / `traceroute` with output filters by default, `ANY_READ`; the platform's list where the host turns that off), and writes only as tickets with `/pushok`, `clear` commands included.
 
 The per-layer tables below describe the same functions as the standalone `atlas-mcp` / `rudder-mcp` tools.
 
@@ -273,7 +272,7 @@ mcp_servers:
 (`atlas-mcp` / `rudder-mcp` entries are only for hosts that want one layer on its own; an agent that has
 `navigator` should not also have them, or it could skip the front-door check.)
 
-**OpenClaw** (HTTPS): run `atlas-mcp --serve` (systemd `atlas-mcp-https`, port 8792, TLS and logins built in, [docs/HTTPS.md](docs/HTTPS.md)), and add it to `mcp.servers` in `openclaw.json` with `ATLAS_CONSUMER` set to that agent's consumer name (e.g. `LAB_BOT`).
+**OpenClaw** (HTTPS): run `atlas-mcp --serve` (systemd `atlas-mcp-https`, port 8793, TLS and logins built in, [docs/HTTPS.md](docs/HTTPS.md)), and add it to `mcp.servers` in `openclaw.json` with `ATLAS_CONSUMER` set to that agent's consumer name (e.g. `LAB_BOT`).
 
 Add the key folder (`~/.config/atlas/`), DATA_PATH and STATE_PATH (`~/.atlas/`) to the host's deny rules: agents use the tools, never the files.
 
@@ -284,7 +283,7 @@ Run once after install, and again whenever something changes (host shell only, n
 ```bash
 navigator-setup                     # the interview: PROJECT_ROOT, SKILLS_ROOT, approvals, retention, MODELS, HTTPS
 navigator-setup show
-navigator-setup set APPROVAL.WEB_BIND <host-lan-address>:8790
+navigator-setup set APPROVAL.WEB_BIND <host-lan-address>:8794
 navigator-setup set MODELS.LOCAL_URL http://127.0.0.1:11434/v1 MODELS.LOCAL_MODEL qwen3.5:9b
 ```
 Details: [docs/INTERVIEW.md](docs/INTERVIEW.md), [docs/APPROVALS.md](docs/APPROVALS.md), [docs/LOCAL_MODELS.md](docs/LOCAL_MODELS.md).
@@ -297,7 +296,7 @@ Details: [docs/INTERVIEW.md](docs/INTERVIEW.md), [docs/APPROVALS.md](docs/APPROV
 | `navigator-mcp` / `atlas-mcp` / `rudder-mcp` over HTTPS (optional, [docs/HTTPS.md](docs/HTTPS.md)) | systemd user services `*-mcp-https` | **TCP 8791 / 8792 / 8793**, TLS + login | yes, for the ones you use, from the clients' networks |
 | `atlas-link` (credentials for RUDDER) | systemd user service | a Unix socket, `~/.atlas/link.sock` (mode 600) | no |
 | `rudder-scheduler` (applies approved and scheduled changes) | systemd user service | nothing, unless change pages are on | no |
-| **change pages** (read-only page per ticket, linked from the approval message) | inside `rudder-scheduler` | **TCP 8790** on the address in `APPROVAL.WEB_BIND` (one address, never 0.0.0.0) | **yes: TCP 8790 from the networks the approvers use** |
+| **change pages** (read-only page per ticket, linked from the approval message) | inside `rudder-scheduler` | **TCP 8794** on the address in `APPROVAL.WEB_BIND` (one address, never 0.0.0.0) | **yes: TCP 8794 from the networks the approvers use** |
 | SearXNG (web search for `research`) | Docker | 127.0.0.1:8888 | no |
 | delegated pyATS MCP | started by RUDDER per call | 127.0.0.1, a free port, only during the call | no |
 
@@ -306,10 +305,10 @@ other reverse proxy, nothing else to install. **HTTPS** with NAVIGATOR's local C
 has run (`APPROVAL.WEB_TLS auto`; [docs/HTTPS.md](docs/HTTPS.md)), meant for the LAN, for example with ufw:
 
 ```bash
-sudo ufw allow from <lan-cidr> to any port 8790 proto tcp comment 'RUDDER change pages'
+sudo ufw allow from <lan-cidr> to any port 8794 proto tcp comment 'RUDDER change pages'
 ```
 To reach the pages from outside later, use a VPN (the links then use its name: `navigator-setup set
-APPROVAL.WEB_URL https://<vpn-name>:8790`) rather than opening the port to the internet. Without
+APPROVAL.WEB_URL https://<vpn-name>:8794`) rather than opening the port to the internet. Without
 `APPROVAL.WEB_BIND` nothing listens and the approval message carries the diff itself.
 
 ## Credentials

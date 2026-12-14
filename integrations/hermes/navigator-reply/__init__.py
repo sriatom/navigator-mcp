@@ -8,7 +8,9 @@ from the session's own origin (Hermes state.db). The model never fills them: wha
 replaced, or removed when the origin is unknown (so it cannot claim to be a SHIP engineer).
 Approval still happens only on the approval bot.
 
-transform_llm_output: only RUDDER reports a change result. RUDDER's results are mirrored into the session
+transform_llm_output: tidy_reply() unwraps a made-up {"action": "slack_response", "content": ...} envelope,
+  drops code-fence labels (```text) and turns Markdown tables into an aligned code block, so a small local
+  model's reply shows properly in Slack and Telegram. And: only RUDDER reports a change result. RUDDER's results are mirrored into the session
   as assistant messages, so the model learns the pattern and starts typing "✅ Change C...: applied" itself,
   before anyone approved (2026-11-15: two fake results plus RUDDER's real one in one thread). Any such
   RUDDER-style status block in the model's own reply is removed: the chat gets exactly ONE result per
@@ -243,13 +245,101 @@ def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
 
 
 def on_transform_llm_output(response_text: str = "", **kw):
-    """Only RUDDER reports results: drop any result the model typed itself (first non-None wins)."""
+    """Only RUDDER reports results: drop any result the model typed itself; then tidy the reply for chat
+    (tidy_reply). One hook does both, because the first non-None result wins."""
     clean = strip_fake_results(response_text)
     if clean is not None:
         log.info("navigator-reply: removed a RUDDER-style result the model wrote itself (session %s)",
                  kw.get("session_id", ""))
+    base = clean if clean is not None else response_text
+    tidy = tidy_reply(base)
+    if tidy is not None:
+        log.info("navigator-reply: tidied the reply for chat (session %s)", kw.get("session_id", ""))
+        return tidy
     return clean
 
+
+
+# --------------------------------------------------------------------------- tidy replies for chat
+# Small local models (qwen3.5:9b, 2026-12) often wrap the answer in a made-up envelope
+# ({"action": "slack_response", "content": "[CHART] ...\n..."}), label code fences (```text, which Slack prints),
+# and write Markdown tables, which Slack and Telegram cannot show. tidy_reply() fixes those three, so a reply
+# reads the same whatever model wrote it. Anything else is left exactly as the model wrote it.
+_ENV_KEYS = ("content", "text", "message", "response", "reply")
+_FENCE_LABEL = re.compile(r"(?m)^([ \t]*)```[A-Za-z0-9_+.-]+[ \t]*$")
+_TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
+_TAG = re.compile(r"^\s*\[(CHART|NAVIGATOR|NAVI|RUDDER|ATLAS|SLACK|BOT)\]\s*", re.I)
+
+
+def _unwrap(text: str) -> str:
+    s = text.strip()
+    m = re.match(r"^```(?:json)?[ \t]*\n(.*)\n```$", s, re.S)
+    body = m.group(1).strip() if m else s
+    if not (body.startswith("{") and body.endswith("}")):
+        return text
+    try:
+        d = json.loads(body)
+    except ValueError:
+        return text
+    if not isinstance(d, dict):
+        return text
+    key = next((k for k in _ENV_KEYS if isinstance(d.get(k), str) and d.get(k).strip()), None)
+    action = str(d.get("action") or d.get("type") or "")
+    if key is None or not (set(d) <= {"action", "type", *_ENV_KEYS} and
+                           (not action or re.search(r"respon|reply|message|answer", action, re.I))):
+        return text
+    return _TAG.sub("", d[key], count=1)
+
+
+def _cells(line: str) -> list[str]:
+    t = line.strip()
+    if t.startswith("|"):
+        t = t[1:]
+    if t.endswith("|"):
+        t = t[:-1]
+    return [c.strip().replace("**", "").replace("`", "") for c in t.split("|")]
+
+
+def _table(lines: list[str]) -> list[str]:
+    rows = [_cells(lines[0])] + [_cells(x) for x in lines[2:]]
+    n = max(len(r) for r in rows)
+    rows = [r + [""] * (n - len(r)) for r in rows]
+    w = [max(len(r[i]) for r in rows) for i in range(n)]
+    fmt = lambda r: "  ".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip()   # noqa: E731
+    return ["```", fmt(rows[0]), "  ".join("-" * x for x in w), *[fmt(r) for r in rows[1:]], "```"]
+
+
+def _tables(text: str) -> str:
+    out, lines, i, fence = [], text.split("\n"), 0, False
+    while i < len(lines):
+        ln = lines[i]
+        if ln.lstrip().startswith("```"):
+            fence = not fence
+            out.append(ln)
+            i += 1
+            continue
+        if not fence and ln.lstrip().startswith("|") and i + 1 < len(lines) and _TABLE_SEP.match(lines[i + 1]):
+            j = i + 2
+            while j < len(lines) and lines[j].lstrip().startswith("|"):
+                j += 1
+            out += _table(lines[i:j])
+            i = j
+            continue
+        out.append(ln)
+        i += 1
+    return "\n".join(out)
+
+
+def tidy_reply(text):
+    """The reply as chat can show it, or None when nothing needed fixing."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    t = _unwrap(text)
+    if "\n" not in t.strip() and t.count("\\n") >= 3:       # an envelope that was not valid JSON
+        t = t.replace("\\n", "\n")
+    t = _FENCE_LABEL.sub(r"\1```", t)
+    t = _tables(t)
+    return t if t != text else None
 
 # --------------------------------------------------------------------------- LOCKED: switch the thread
 def wants_locked(text) -> bool:

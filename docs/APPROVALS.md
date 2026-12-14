@@ -109,7 +109,7 @@ used by RUDDER and NAVIGATOR. Change them only with `navigator-setup` (section 5
 | `APPROVAL.SHIP_ENGINEERS` | none | user IDs whose changes need no approval, **only in lab inventories** (`LAB_INVENTORIES`), never scheduled, never with a PRODUCTION device (that always needs `/pushok`). Still a ticket: audited, announced on the approval channel, searchable |
 | `APPROVAL.TTL_MIN` | `30` | minutes a ticket may wait for approval and apply; then it expires, nothing changes, the device lock is released. One change can set its own wait (`wait_min`, 5-1440): *"wait 1 hour for approval"* |
 | `APPROVAL.REPLY_PROFILES` | none | chat bots (Hermes profiles) allowed to post results back in the thread a change came from |
-| `APPROVAL.WEB_BIND` | empty | `address:8790` to serve the change pages on; empty = no pages, the message carries the diff |
+| `APPROVAL.WEB_BIND` | empty | `address:8794` to serve the change pages on; empty = no pages, the message carries the diff |
 | `APPROVAL.WEB_URL` | `https://<WEB_BIND>` (or `http://` without a certificate) | the base the page links use (a VPN or DNS name later) |
 | `APPROVAL.WEB_TLS` | `auto` | `auto`: HTTPS when the local certificate exists, else HTTP; `on`: HTTPS or no pages; `off`: HTTP |
 | `APPROVAL.PAGES_KEEP_DAYS` | `90` | days a **finished** ticket, its change page and its baseline records are kept; then the daily clean-up removes them (open and scheduled tickets are never removed; the audit log is never trimmed). Replaces `WEB_KEEP_MIN` |
@@ -147,7 +147,7 @@ navigator-setup set PROJECT_ROOT /data/projects
 navigator-setup set SKILLS_ROOT /data/skills
 navigator-setup set APPROVAL.METHOD slack APPROVAL.CHANNEL C0123ABCDEF
 navigator-setup add APPROVAL.APPROVERS U0123ABCDEF      # remove ... ; an empty list means "*" again
-navigator-setup set APPROVAL.WEB_BIND 192.0.2.240:8790
+navigator-setup set APPROVAL.WEB_BIND 192.0.2.240:8794
 navigator-setup set APPROVAL.PAGES_KEEP_DAYS 90 APPROVAL.CLEANUP_AT 02:00
 navigator-setup test-approval                      # send a test code the current way and wait for it
 ```
@@ -198,7 +198,7 @@ Diff:
   +interface Loopback97
   +   description slack-approval
 ✅ Validation (batfish): PASS: no new parse errors, undefined references or broken BGP sessions
-🔗 Full change and its progress: https://192.0.2.240:8790/c/…
+🔗 Full change and its progress: https://192.0.2.240:8794/c/…
 
 Approve:  `!pushok K7M2QX`
 Reject:   `!pushno K7M2QX`
@@ -216,7 +216,7 @@ and both channels and the change page say FAILED validation.
 
 ## 8. Change pages and ports
 
-With `APPROVAL.WEB_BIND` set, **`rudder-scheduler` serves a read-only page per ticket on TCP 8790,
+With `APPROVAL.WEB_BIND` set, **`rudder-scheduler` serves a read-only page per ticket on TCP 8794,
 directly**: Python's standard HTTP server, no nginx or other proxy, nothing else to install.
 
 - The page shows who asked, the outside ticket ID and project, each device's full diff, the configuration
@@ -246,18 +246,18 @@ directly**: Python's standard HTTP server, no nginx or other proxy, nothing else
 - Open the port only for the approvers' networks:
 
   ```bash
-  sudo ufw allow from 192.0.2.128/25 to any port 8790 proto tcp comment 'RUDDER change pages'
+  sudo ufw allow from 192.0.2.128/25 to any port 8794 proto tcp comment 'RUDDER change pages'
   ```
 - From outside later: use a VPN (Tailscale, WireGuard…), add its name to the certificate
-  (`navigator-setup tls renew --name <vpn-name>`) and set `APPROVAL.WEB_URL https://<vpn-name>:8790`.
-  Do not open 8790 to the internet.
+  (`navigator-setup tls renew --name <vpn-name>`) and set `APPROVAL.WEB_URL https://<vpn-name>:8794`.
+  Do not open 8794 to the internet.
 
 | What | Runs as | Listens on | Firewall |
 |---|---|---|---|
 | `navigator-mcp` (the front door) | started by the MCP host (stdio) | nothing | – |
 | `atlas-link` | systemd user service | Unix socket `~/.atlas/link.sock` (600) | – |
 | `rudder-scheduler` | systemd user service | nothing, unless change pages are on | – |
-| **change pages** | inside `rudder-scheduler` | **TCP 8790** on the `WEB_BIND` address only | **open for the approvers' networks** |
+| **change pages** | inside `rudder-scheduler` | **TCP 8794** on the `WEB_BIND` address only | **open for the approvers' networks** |
 | SearXNG | Docker | 127.0.0.1:8888 | – |
 | delegated pyATS MCP | started by RUDDER per call | 127.0.0.1, a free port, during the call | – |
 
@@ -303,7 +303,7 @@ IDs are used as always.
 | "⛔ Not recorded: approvals for this request are taken on slack only" | answered on Telegram while the method is Slack: answer in the approval channel |
 | "⛔ Not recorded: you asked for this change…" | `SELF_APPROVE: false`: another approver must approve |
 | Messages to the chat bot go missing, or changes appear with no ticket | a second program uses the same Slack app (Slack splits events between connections): one Slack app per bot instance |
-| The page link does not open | firewall: allow TCP 8790 from your network; the link may also have expired (`WEB_KEEP_MIN`) |
+| The page link does not open | firewall: allow TCP 8794 from your network; the link may also have expired (`WEB_KEEP_MIN`) |
 | A setting change has no effect | restart `rudder-scheduler` and the MCP host |
 | The test approver's `!pushok` stops working after a few in a row; gateway log: "Bot loop guard ended a bot exchange … (max_hops from U…)" | the plugin was older than 2026-11-27. A test approver posts with a user token, so Slack marks its posts as an app's, and Hermes' bot loop guard (`gateway.bot_loop_guard`, `max_hops`) counted each approval as a bot hop; a person's message could not reset it, because the channel filter drops it first. The push-approve plugin now decides and answers bot-posted `!pushok` / `!pushno` in the approval channel itself, before the guard (same gateway authorization and checks; `decisions.log`: `BOT COMMAND … handled before the bot loop guard`). Do not raise `max_hops` for this: copy the current plugin to the approval bot's profile and restart its gateway |
 

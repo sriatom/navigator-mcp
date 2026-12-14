@@ -91,6 +91,25 @@ def write_versioned(cfg: config.Config, path: Path, text: str, who: str, action:
     return kept
 
 
+def retire(cfg: config.Config, path: Path, who: str, action: str, summary: str,
+           expect_digest: str | None | bool = False) -> Path:
+    """Delete path, keeping its content as the newest version (so inventory_restore can bring it back)."""
+    if not path.is_file():
+        raise StoreError(f"{path.name} is not there")
+    if expect_digest is not False and digest(path) != expect_digest:
+        raise StoreError(f"{path.name} changed since this draft was made; start a new draft")
+    vdir = state_dir(cfg, "versions", path.name)
+    st, n = stamp(), 0
+    kept = vdir / f"{st}.{n:03d}.yml"
+    while kept.exists():
+        n += 1
+        kept = vdir / f"{st}.{n:03d}.yml"
+    _write_600(kept, path.read_bytes())
+    path.unlink()
+    audit(cfg, who, action, f"{path.name}: {summary}")
+    return kept
+
+
 def list_versions(cfg: config.Config, path: Path) -> list[Path]:
     vdir = versions_dir(cfg, path)
     return sorted(vdir.glob("*.yml"), reverse=True) if vdir.is_dir() else []

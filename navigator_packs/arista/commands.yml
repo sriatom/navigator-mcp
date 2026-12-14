@@ -17,9 +17,14 @@ EOS:
   - show startup-config
   - show boot-config
   - show reload cause
+  - show ip security connection vrf all
+  - show system coredump
   - show logging last 100
   - show users
   - show extensions
+  - show license
+  - show environment all
+  - show logging
   interfaces:
   - show interfaces
   - show interfaces status
@@ -34,6 +39,7 @@ EOS:
   - show lacp neighbor
   - show lldp neighbors
   - show lldp neighbors detail
+  - show interfaces status errdisabled
   vlans:
   - show vlan
   - show vlan brief
@@ -53,6 +59,13 @@ EOS:
   - show ip arp
   - show ip arp vrf all
   - show ipv6 neighbors
+  - show vrrp
+  - show isis neighbors
+  - show bfd peers
+  - show ipv6 route vrf all
+  - show policy-map type pbr
+  - show track
+  - show ip nat translation
   bgp:
   - show ip bgp summary
   - show ip bgp summary vrf all

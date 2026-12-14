@@ -43,13 +43,13 @@ def test_telegram_message_is_unchanged(ch):  # noqa: F811
 
 
 def test_long_diff_goes_to_the_page(ch, monkeypatch):  # noqa: F811
-    _slack(ch, monkeypatch, WEB_BIND="127.0.0.1:18790", MENTION="@Approver")
+    _slack(ch, monkeypatch, WEB_BIND="127.0.0.1:18794", MENTION="@Approver")
     from rudder_devices import changes as C
     monkeypatch.setattr(C, "SHORT_DIFF", 10)
     st = propose(ch)
     msg = ch["sent"][-1]["message"]
     assert "too long for this message" in msg and "[QALEAF1A]" not in msg
-    assert f"🔗 Full change and its progress: {st['page']}" in msg and st["page"].startswith("http://127.0.0.1:18790/c/")
+    assert f"🔗 Full change and its progress: {st['page']}" in msg and st["page"].startswith("http://127.0.0.1:18794/c/")
     t = ch["c"]._load(st["ticket"])
     assert t["web_token"] in st["page"] and t["web_token"] not in (ch["s"].state_path / "audit.log").read_text()
 
@@ -110,8 +110,8 @@ def test_setup_checks_web_settings(tmp_path, monkeypatch):
     (tmp_path / "hermes" / "profiles" / "navi").mkdir(parents=True)
     monkeypatch.setenv("HERMES_ROOT", str(tmp_path / "hermes"))
     base = {"BOT": "navi"}
-    assert S.normalize_approval({**base, "WEB_BIND": "192.0.2.240:8790"})["WEB_BIND"] == "192.0.2.240:8790"
-    for bad in ("0.0.0.0:8790", "192.0.2.240", "192.0.2.240:80"):
+    assert S.normalize_approval({**base, "WEB_BIND": "192.0.2.240:8794"})["WEB_BIND"] == "192.0.2.240:8794"
+    for bad in ("0.0.0.0:8794", "192.0.2.240", "192.0.2.240:80"):
         with pytest.raises(S.SetupError, match="WEB_BIND"):
             S.normalize_approval({**base, "WEB_BIND": bad})
     with pytest.raises(S.SetupError, match="WEB_URL"):
@@ -130,21 +130,21 @@ def _tls_env(tmp_path, monkeypatch):
 
 def test_scheme_follows_the_certificate(tmp_path, monkeypatch):
     from rudder_devices.changes import web_base
-    b = {"WEB_BIND": "127.0.0.1:8790"}
-    assert web.scheme(b) == "http" and web_base(b) == "http://127.0.0.1:8790"
+    b = {"WEB_BIND": "127.0.0.1:8794"}
+    assert web.scheme(b) == "http" and web_base(b) == "http://127.0.0.1:8794"
     assert web.scheme({**b, "WEB_TLS": "on"}) is None and web_base({**b, "WEB_TLS": "on"}) is None
     _tls_env(tmp_path, monkeypatch)
-    assert web.scheme(b) == "https" and web_base(b) == "https://127.0.0.1:8790"
-    assert web_base({**b, "WEB_TLS": "off"}) == "http://127.0.0.1:8790"
-    assert web_base({**b, "WEB_URL": "https://navhost.lab:8790"}) == "https://navhost.lab:8790"
+    assert web.scheme(b) == "https" and web_base(b) == "https://127.0.0.1:8794"
+    assert web_base({**b, "WEB_TLS": "off"}) == "http://127.0.0.1:8794"
+    assert web_base({**b, "WEB_URL": "https://navhost.lab:8794"}) == "https://navhost.lab:8794"
 
 
 def test_pages_over_https(ch, monkeypatch, tmp_path):  # noqa: F811
     import ssl
     f = _tls_env(tmp_path, monkeypatch)
-    _slack(ch, monkeypatch, WEB_BIND="127.0.0.1:18790")
+    _slack(ch, monkeypatch, WEB_BIND="127.0.0.1:18794")
     st = propose(ch)
-    assert ch["c"].page_url(ch["c"]._load(st["ticket"])).startswith("https://127.0.0.1:18790/c/")
+    assert ch["c"].page_url(ch["c"]._load(st["ticket"])).startswith("https://127.0.0.1:18794/c/")
     t = ch["c"]._load(st["ticket"])
     srv = web.serve(ch["s"].state_path, {"WEB_BIND": "127.0.0.1:0"}, "/pushok <code>", "Slack")
     try:
@@ -167,7 +167,7 @@ def test_setup_checks_web_tls(tmp_path, monkeypatch):
     from navigator_engineer import setup as S
     (tmp_path / "hermes" / "profiles" / "navi").mkdir(parents=True)
     monkeypatch.setenv("HERMES_ROOT", str(tmp_path / "hermes"))
-    base = {"BOT": "navi", "WEB_BIND": "127.0.0.1:8790"}
+    base = {"BOT": "navi", "WEB_BIND": "127.0.0.1:8794"}
     assert S.normalize_approval(base)["WEB_TLS"] == "auto"
     with pytest.raises(S.SetupError, match="WEB_TLS"):
         S.normalize_approval({**base, "WEB_TLS": "maybe"})
@@ -176,7 +176,7 @@ def test_setup_checks_web_tls(tmp_path, monkeypatch):
     _tls_env(tmp_path, monkeypatch)
     assert S.normalize_approval({**base, "WEB_TLS": "on"})["WEB_TLS"] == "on"
     with pytest.raises(S.SetupError, match="not in the certificate"):
-        S.normalize_approval({**base, "WEB_BIND": "10.9.9.9:8790"})
+        S.normalize_approval({**base, "WEB_BIND": "10.9.9.9:8794"})
     with pytest.raises(S.SetupError, match="http://"):
-        S.normalize_approval({**base, "WEB_URL": "http://navhost:8790"})
-    assert S.normalize_approval({**base, "WEB_BIND": "10.9.9.9:8790", "WEB_TLS": "off"})["WEB_TLS"] == "off"
+        S.normalize_approval({**base, "WEB_URL": "http://navhost:8794"})
+    assert S.normalize_approval({**base, "WEB_BIND": "10.9.9.9:8794", "WEB_TLS": "off"})["WEB_TLS"] == "off"

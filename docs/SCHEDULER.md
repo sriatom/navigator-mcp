@@ -109,4 +109,4 @@ On Hermes, a small `pre_tool_call` plugin can fill `reply_to` from the session's
 
 ## Change pages
 
-With `APPROVAL.WEB_BIND` set (e.g. `192.0.2.240:8790`) the scheduler also serves the read-only change pages on that address, TCP **8790**, directly (no proxy). Open that port in the firewall for the approvers' networks only. See [APPROVALS.md](APPROVALS.md).
+With `APPROVAL.WEB_BIND` set (e.g. `192.0.2.240:8794`) the scheduler also serves the read-only change pages on that address, TCP **8794**, directly (no proxy). Open that port in the firewall for the approvers' networks only. See [APPROVALS.md](APPROVALS.md).

@@ -10,6 +10,7 @@ IOSXE:
   - show processes cpu
   - show processes cpu sorted
   - show processes memory
+  - show processes memory sorted | include Processor
   - show memory statistics
   - show environment all
   - show environment temperature
@@ -27,10 +28,15 @@ IOSXE:
   - show logging last 100
   - show users
   - show history
+  - show switch
+  - show redundancy
+  - show environment
+  - 'show processes cpu sorted | include CPU'
   interfaces:
   - show interfaces
   - show interfaces summary
   - show interfaces status
+  - show interfaces transceiver
   - show interfaces counters
   - show interfaces description
   - show interfaces GigabitEthernet0/0/0
@@ -52,6 +58,11 @@ IOSXE:
   - show lldp neighbors detail
   - show transceiver detail
   - show controllers
+  - show interfaces trunk
+  - show interfaces status err-disabled
+  - show udld neighbors
+  - show power inline
+  - show interfaces counters errors
   vlans:
   - show vlan
   - show vlan brief
@@ -64,6 +75,8 @@ IOSXE:
   - show spanning-tree vlan 1
   - show spanning-tree detail
   - show spanning-tree summary
+  - show mac-address-table
+  - show vtp status
   routing:
   - show ip route
   - show ip route summary
@@ -85,6 +98,18 @@ IOSXE:
   - show adjacency detail
   - show vrf brief
   - show ip vrf interfaces
+  - 'show ip route vrf *'
+  - show standby brief
+  - show standby
+  - show vrrp brief
+  - show glbp brief
+  - show isis neighbors
+  - show bfd neighbors
+  - show ip policy
+  - show route-map
+  - show track brief
+  - show ip sla summary
+  - show ipv6 neighbors
   bgp:
   - show bgp summary
   - show ip bgp summary
@@ -99,6 +124,7 @@ IOSXE:
   - show bgp process
   - show bgp all summary
   - show ip bgp regexp
+  - show bgp vpnv4 unicast all
   ospf:
   - show ip ospf
   - show ip ospf summary-address
@@ -142,6 +168,7 @@ IOSXE:
   - show ipv6 access-list
   - show access-session
   - show access-session summary
+  - show access-lists
   qos:
   - show policy-map
   - show policy-map interface
@@ -167,6 +194,17 @@ IOSXE:
   - show crypto isakmp sa
   - show crypto ipsec sa
   - show crypto map
+  - show dmvpn
+  - show ip nhrp
+  - show zone security
+  - show zone-pair security
+  - show crypto session brief
+  - show crypto ikev2 sa
+  - show crypto gdoi
+  - 'show crypto ipsec sa | include peer|pkts'
+  - show device-tracking database
+  - show ip dhcp snooping binding
+  - show authentication sessions
   nat:
   - show ip nat translations
   - show ip nat translations verbose
@@ -197,6 +235,8 @@ NXOS:
   - show environment power
   - show environment fan
   - show system resources
+  - show cores
+  - show system reset-reason
   - show system uptime
   - show ntp status
   - show ntp peers
@@ -209,6 +249,10 @@ NXOS:
   - show license usage
   - show users
   - show accounting log
+  - show system redundancy status
+  - show feature
+  - show ntp peer-status
+  - show license summary
   interfaces:
   - show interface
   - show interface brief
@@ -230,6 +274,10 @@ NXOS:
   - show lacp interface
   - show cdp neighbors
   - show cdp neighbors detail
+  - show lldp neighbors detail
+  - show interface status err-disabled
+  - show ip interface vrf all
+  - show udld neighbors
   vlans:
   - show vlan
   - show vlan brief
@@ -243,6 +291,8 @@ NXOS:
   - show spanning-tree vlan 1
   - show spanning-tree detail
   - show spanning-tree root
+  - show spanning-tree summary
+  - show vtp status
   routing:
   - show ip route
   - show ip route summary
@@ -262,6 +312,19 @@ NXOS:
   - show ip interface brief vrf all
   - show ipv6 interface brief vrf all
   - show vrf interface
+  - show hsrp brief
+  - show hsrp detail
+  - show vrrp detail
+  - show vrrpv3 detail
+  - show ip policy vrf all
+  - show route-map
+  - show track brief
+  - show ipv6 route vrf all
+  - show ipv6 neighbor vrf all
+  - show isis adjacency vrf all
+  - show bfd neighbors vrf all
+  - show ip eigrp neighbors vrf all
+  - show otv adjacency
   bgp:
   - show bgp summary
   - show bgp ipv4 unicast summary
@@ -277,6 +340,8 @@ NXOS:
   - show bgp l2vpn evpn summary
   - show bgp l2vpn evpn
   - show bgp convergence
+  - show bgp all summary vrf all
+  - show bgp vpnv4 unicast vrf all
   ospf:
   - show ip ospf
   - show ip ospf summary
@@ -291,6 +356,8 @@ NXOS:
   - show ip ospf database external
   - show ip ospf statistics
   - show ip ospf traffic
+  - show ip ospf neighbors vrf all
+  - show ip ospf interface vrf all
   evpn_vxlan:
   - show nve peers
   - show nve vni
@@ -303,6 +370,9 @@ NXOS:
   - show bgp l2vpn evpn route-type 3
   - show bgp l2vpn evpn route-type 5
   - show fabric forwarding evpn gateway
+  - show nve interface detail
+  - show vxlan
+  - show fabric forwarding ip local-host-db vrf all
   acl:
   - show ip access-lists
   - show ip access-lists <acl-name>
@@ -322,12 +392,16 @@ NXOS:
   - show ip pim rp
   - show ip igmp groups
   - show ip igmp snooping
+  - show ip pim neighbor vrf all
+  - show ip mroute vrf all
   mpls:
   - show mpls forwarding-table
   - show mpls label range
   - show ip rsvp session
   - show ip rsvp neighbor
   - show ip rsvp interface
+  - show mpls ldp neighbor
+  - show mpls switching
   hardware:
   - show hardware
   - show hardware capacity
@@ -337,6 +411,7 @@ NXOS:
   - show platform internal kernel netdev
   - show forwarding ipv4 route
   - show forwarding adjacency
+  - show fex
   security:
   - show aaa authentication login
   - show radius-server
@@ -346,6 +421,8 @@ NXOS:
   - show role feature
   - show copp status
   - show copp statistics
+  - show ip dhcp snooping binding
+  - show ip nat translations
 VIPTELA:
   system:
   - show system status

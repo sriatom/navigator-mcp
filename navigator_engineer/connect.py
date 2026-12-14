@@ -1,6 +1,7 @@
 """navigator-setup connect: hook an agent host up to NAVIGATOR in one step.
 
     navigator-setup connect hermes [--profile navigator] [--approvals approvals] [--no-restart]
+                                   [--chat-identity off|log|enforce]
     navigator-setup connect cursor [--ssh-host user@host] [--write]
     navigator-setup connect claude [--ssh-host user@host]
 
@@ -9,6 +10,8 @@ hermes   on this host: makes the chat profile if Hermes has none by that name, c
          plugins.enabled (config.yaml is backed up first), lets the profile post results back
          (APPROVAL.REPLY_PROFILES), and restarts the gateway if it runs. --approvals NAME also makes the
          approval bot's profile (push-approve plugin and its SOUL). Slack / Telegram tokens stay a manual step.
+         It also makes the chat identity key and sets NAVIGATOR_CHAT_IDENTITY (log unless --chat-identity says
+         otherwise): who in the chat may do what (navigator-setup user chat / access, the Chat users page).
 cursor   prints an "Add to Cursor" link and the mcp.json entry for a PC that reaches this host over SSH;
          --write puts the entry in ~/.cursor/mcp.json here (Cursor on this host).
 claude   prints the `claude mcp add` command.
@@ -60,8 +63,15 @@ def integrations() -> Path:
     for c in cands:
         if (c / "integrations" / "hermes").is_dir():
             return c / "integrations" / "hermes"
-    raise ConnectError("integrations/hermes not found: get it with the install step (the release archive) or set "
-                       "NAVIGATOR_HOME to the folder that holds it")
+    try:                                              # the copy in the wheel (pip install navigator-mcp)
+        from importlib.resources import files
+        p = Path(str(files("navigator_hermes")))
+        if (p / "navigator-guard").is_dir():
+            return p
+    except (ImportError, TypeError):
+        pass
+    raise ConnectError("integrations/hermes not found: reinstall navigator-mcp (0.4.0 or later has it) or set "
+                       "NAVIGATOR_HOME to the folder that holds integrations/hermes")
 
 
 def _soul(src_dir: Path, public: str) -> Path:
@@ -105,6 +115,53 @@ def add_server(text: str, command: str, env: dict) -> tuple[str, bool]:
         end = _block_end(lines, i)
         lines[end:end] = block
     return "\n".join(lines) + "\n", True
+
+
+def set_server_env(text: str, key: str, value: str) -> tuple[str, bool]:
+    """Set one env value of mcp_servers.navigator (added or replaced); every other line is kept."""
+    srv = ((yaml.safe_load(text) or {}).get("mcp_servers") or {}).get(SERVER)
+    if not isinstance(srv, dict):
+        return text, False
+    env = srv.get("env") or {}
+    if key in env and str(env[key]) == str(value):
+        return text, False
+    lines = text.splitlines()
+    i = _top(lines, "mcp_servers")
+    end = _block_end(lines, i) if i is not None else 0
+    ind = lambda s: len(s) - len(s.lstrip(" "))   # noqa: E731
+    s = next((j for j in range(i + 1, end) if re.match(rf"^\s+{SERVER}:\s*(#.*)?$", lines[j])), None) \
+        if i is not None else None
+    if s is None:
+        raise ConnectError(f"mcp_servers.{SERVER} is not in block style; set env {key}: {value} by hand")
+    si = ind(lines[s])
+    e = s + 1
+    while e < end and (not lines[e].strip() or lines[e].lstrip().startswith("#") or ind(lines[e]) > si):
+        e += 1
+    kids = [j for j in range(s + 1, e) if lines[j].strip() and not lines[j].lstrip().startswith("#")]
+    ki = ind(lines[kids[0]]) if kids else si + 2
+    ev = next((j for j in kids if ind(lines[j]) == ki and re.match(r"^\s+env:\s*(#.*)?$", lines[j])), None)
+    new = f"{json.dumps(str(value))}"
+    if ev is None:
+        lines[s + 1:s + 1] = [" " * ki + "env:", " " * (ki + 2) + f"{key}: {new}"]
+    else:
+        sub_ = []
+        for j in kids:
+            if j <= ev:
+                continue
+            if ind(lines[j]) <= ki:
+                break
+            sub_.append(j)
+        ci = ind(lines[sub_[0]]) if sub_ else ki + 2
+        hit = next((j for j in sub_ if ind(lines[j]) == ci and re.match(rf"^\s+{key}:", lines[j])), None)
+        if hit is not None:
+            lines[hit] = " " * ci + f"{key}: {new}"
+        else:
+            lines[ev + 1:ev + 1] = [" " * ci + f"{key}: {new}"]
+    out = "\n".join(lines) + "\n"
+    got = (((yaml.safe_load(out) or {}).get("mcp_servers") or {}).get(SERVER) or {}).get("env") or {}
+    if str(got.get(key)) != str(value):
+        raise ConnectError(f"could not set mcp_servers.{SERVER}.env.{key}; set it to {value} by hand")
+    return out, True
 
 
 def enable_plugins(text: str, names) -> tuple[str, list[str]]:
@@ -214,7 +271,10 @@ def _restart(out: list[str], no_restart: bool) -> None:
 
 
 def hermes(profile: str = "navigator", approvals: str | None = None, no_restart: bool = False,
-           reply_profiles=None) -> list[str]:
+           reply_profiles=None, chat_identity: str | None = None) -> list[str]:
+    from navigator_gate import identity
+    if chat_identity is not None and chat_identity not in identity.MODES:
+        raise ConnectError(f"--chat-identity: one of {', '.join(identity.MODES)}")
     src = integrations()
     out: list[str] = []
     pdir, created = _profile(profile, "Network chat bot: NAVIGATOR front door", out)
@@ -225,12 +285,21 @@ def hermes(profile: str = "navigator", approvals: str | None = None, no_restart:
     cfg = pdir / "config.yaml"
     text = cfg.read_text() if cfg.exists() else ""
     cmd = str(_bin("navigator-mcp"))
-    text, added = add_server(text, cmd, {"NAVIGATOR_BOOTSTRAP": bootstrap(), "NAVIGATOR_TRUST_HOST_MODEL": "1"})
+    key = identity.make_key()
+    out.append(f"chat identity key: {key} (mode 600; the guard signs who is asking with it)")
+    want = chat_identity or "log"
+    text, added = add_server(text, cmd, {"NAVIGATOR_BOOTSTRAP": bootstrap(), "NAVIGATOR_TRUST_HOST_MODEL": "1",
+                                         "NAVIGATOR_CHAT_IDENTITY": want})
+    if not added:
+        have_env = (((yaml.safe_load(text) or {}).get("mcp_servers") or {}).get(SERVER) or {}).get("env") or {}
+        if chat_identity is not None or "NAVIGATOR_CHAT_IDENTITY" not in have_env:
+            text, _ = set_server_env(text, "NAVIGATOR_CHAT_IDENTITY", want)
     text, enabled = enable_plugins(text, CHAT_PLUGINS)
 
     def check(d):
-        if (d.get("mcp_servers") or {}).get(SERVER) is None or \
-                not set(CHAT_PLUGINS) <= set((d.get("plugins") or {}).get("enabled") or []):
+        srv = (d.get("mcp_servers") or {}).get(SERVER)
+        if srv is None or not set(CHAT_PLUGINS) <= set((d.get("plugins") or {}).get("enabled") or []) or \
+                str((srv.get("env") or {}).get("NAVIGATOR_CHAT_IDENTITY")) not in identity.MODES:
             raise ConnectError("config.yaml edit did not come out right; nothing was written")
     out.append(_save_config(cfg, text, check))
     have = (yaml.safe_load(text) or {}).get("mcp_servers", {}).get(SERVER, {})
@@ -252,6 +321,13 @@ def hermes(profile: str = "navigator", approvals: str | None = None, no_restart:
             if "push-approve" not in ((d.get("plugins") or {}).get("enabled") or []):
                 raise ConnectError("approval profile config.yaml edit did not come out right; nothing was written")
         out.append(f"{approvals}: " + _save_config(acfg, atext, acheck))
+    mode_now = str(((((yaml.safe_load(text) or {}).get("mcp_servers") or {}).get(SERVER) or {})
+                     .get("env") or {}).get("NAVIGATOR_CHAT_IDENTITY"))
+    out.append(f"chat identity: {mode_now}" + {
+        "off": " (the bot acts as the host for everyone)",
+        "log": " (the bot notes who asks; link them: navigator-setup user seen / user chat, then "
+               "--chat-identity enforce)",
+        "enforce": " (each chat user runs as their linked NAVIGATOR user; others are refused)"}.get(mode_now, ""))
     _restart(out, no_restart)
     out += ["", "Next, by hand (tokens never go through a script or a chat):",
             f"  hermes -p {profile} model                       pick the chat bot's model",
@@ -270,7 +346,9 @@ def _guard_settings(pdir: Path, out: list[str]) -> None:
     from atlas_inventory import config as aconfig
     from rudder_devices import config as rconfig
     boot = aconfig.bootstrap_file()
-    d = {"always_local": False, "navigator_bootstrap": str(bootstrap()), "rudder_bootstrap": str(rconfig.bootstrap_file())}
+    from navigator_gate import identity
+    d = {"always_local": False, "navigator_bootstrap": str(bootstrap()), "rudder_bootstrap": str(rconfig.bootstrap_file()),
+         "chat_identity_key": str(identity.key_file())}
     if boot:
         d["atlas_bootstrap"] = str(boot)
     f.write_text(json.dumps(d, indent=2) + "\n")
@@ -357,12 +435,14 @@ def main(argv) -> int:
     ap.add_argument("--profile", default="navigator", help="hermes: the chat bot's profile (default navigator)")
     ap.add_argument("--approvals", help="hermes: also make this approval bot profile (e.g. approvals)")
     ap.add_argument("--no-restart", action="store_true", help="hermes: do not restart the gateway")
+    ap.add_argument("--chat-identity", choices=("off", "log", "enforce"),
+                    help="hermes: who the bot acts as (default: log on a new profile, else kept)")
     ap.add_argument("--ssh-host", help="cursor / claude: how the PC reaches this host (user@host)")
     ap.add_argument("--write", action="store_true", help="cursor: write ~/.cursor/mcp.json on this host")
     a = ap.parse_args(argv)
     try:
         if a.target == "hermes":
-            out = hermes(a.profile, a.approvals, a.no_restart)
+            out = hermes(a.profile, a.approvals, a.no_restart, chat_identity=a.chat_identity)
         elif a.target == "cursor":
             out = cursor(a.ssh_host, a.write)
         else:

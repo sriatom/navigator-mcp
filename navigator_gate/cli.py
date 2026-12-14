@@ -8,6 +8,12 @@
   navigator-setup user role NAME ROLE
   navigator-setup user remove NAME
   navigator-setup user list
+  navigator-setup user show NAME                            role, chat accounts, inventory access
+  navigator-setup user chat NAME [--slack ID] [--telegram ID] [--clear slack|telegram]
+                                                            link the user's chat accounts (the chat bot runs as them)
+  navigator-setup user seen                                 chat users the bot has seen, and who they are linked to
+  navigator-setup user access NAME [INVENTORY=LEVEL ...] [--default LEVEL] [--reset]
+                                                            per-inventory access: NONE, RO, RW or FULL
   navigator-setup http show                    the URLs, ports and how to connect Claude Code / Cursor / Hermes
 """
 from __future__ import annotations
@@ -79,6 +85,69 @@ Connect (copy {ca} to the client machine first):
   Check:  curl --cacert ca.pem https://{host}:{port}/mcp   -> 401 (login required) means TLS works""")
 
 
+def _user_show(name: str, out=print) -> None:
+    s = users.show(name)
+    out(f"user     {s['user']}  ({s['role']}{', disabled' if s['disabled'] else ''}), created {s['created'] or '-'}")
+    chat = ", ".join(f"{k} {v}" for k, v in sorted(s["chat"].items())) or \
+        f"none (navigator-setup user chat {name} --slack <member ID>)"
+    out(f"chat     {chat}")
+    acc = s["access"]
+    rest = [f"{k}={v}" for k, v in sorted(acc.items()) if k != "*"]
+    out(f"access   every inventory {acc['*']}" + (f"; {', '.join(rest)}" if rest else ""))
+
+
+def _user_chat(a, out=print) -> None:
+    name = a.name.lower()
+    links = {}
+    if a.slack is not None:
+        links["slack"] = a.slack
+    if a.telegram is not None:
+        links["telegram"] = a.telegram
+    for p in a.clear:
+        links[p] = ""
+    if links:
+        changed = users.set_chat(name, links)
+        _log(f"HTTP user chat: {name}: {'; '.join(changed) or 'no change'}")
+        out(f"{name}: {'; '.join(changed) or 'no change'} (the bot sees it with the next message)")
+    _user_show(name, out)
+
+
+def _user_seen(out=print) -> None:
+    from . import identity
+    rows = identity.seen()
+    if not rows:
+        out("No chat users seen yet. The bot writes them when its NAVIGATOR server runs with "
+            "NAVIGATOR_CHAT_IDENTITY log or enforce (navigator-setup connect hermes sets log): send it a message "
+            "that uses a NAVIGATOR tool, then look again.")
+        return
+    out(f"{'platform':9} {'chat user id':16} {'name':20} {'last seen':20} linked to")
+    for r in rows:
+        out(f"{r['platform'] or '-':9} {r['chat_user']:16} {(r['name'] or '-')[:20]:20} {r['last'] or '-':20} "
+            f"{r['user'] or '(not linked)'}")
+    if any(not r["user"] for r in rows):
+        out("\nLink one: navigator-setup user chat <user> --slack <id>   (or --telegram <id>)")
+
+
+def _user_access(a, out=print) -> None:
+    name = a.name.lower()
+    if a.reset or a.levels or a.default:
+        levels = {}
+        for item in a.levels:
+            inv, sep, lv = item.partition("=")
+            if not sep or not inv.strip():
+                raise users.UserError(f"{item!r}: write INVENTORY=LEVEL, for example EVPN_DC=RO")
+            levels[inv.strip()] = lv.strip()
+        changed = users.set_access(name, None) if a.reset else users.set_access(name, levels, a.default)
+        _log(f"HTTP user access: {name}: {'; '.join(changed) or 'no change'}")
+        out(f"{name}: {'; '.join(changed) or 'no change'}")
+        from . import inventories
+        known = set(inventories.names())
+        unknown = [k for k in levels if known and inventories.short(k) not in known]
+        if unknown:
+            out(f"note: no inventory named {', '.join(unknown)} here yet (kept: it applies once one exists)")
+    _user_show(name, out)
+
+
 def main(argv: list[str], out=print) -> int:
     ap = argparse.ArgumentParser(prog="navigator-setup", description="HTTPS and users of the HTTP MCP servers")
     sub = ap.add_subparsers(dest="area", required=True)
@@ -91,8 +160,19 @@ def main(argv: list[str], out=print) -> int:
     x = u.add_parser("add")
     x.add_argument("name")
     x.add_argument("--role", default="engineer", choices=users.ROLES)
-    for c in ("reset", "remove"):
+    for c in ("reset", "remove", "show"):
         u.add_parser(c).add_argument("name")
+    x = u.add_parser("chat", help="link Slack / Telegram accounts to a user")
+    x.add_argument("name")
+    x.add_argument("--slack", metavar="ID", help="Slack member ID (U01ABC...)")
+    x.add_argument("--telegram", metavar="ID", help="Telegram user ID (digits)")
+    x.add_argument("--clear", action="append", default=[], choices=("slack", "telegram"))
+    u.add_parser("seen", help="chat users the bot has seen (log or enforce mode)")
+    x = u.add_parser("access", help="per-inventory access levels")
+    x.add_argument("name")
+    x.add_argument("levels", nargs="*", metavar="INVENTORY=LEVEL")
+    x.add_argument("--default", metavar="LEVEL", help='level on every other inventory ("*")')
+    x.add_argument("--reset", action="store_true", help="back to the role default")
     x = u.add_parser("role")
     x.add_argument("name")
     x.add_argument("role", choices=users.ROLES)
@@ -109,7 +189,7 @@ def main(argv: list[str], out=print) -> int:
                 out(f"made: {', '.join(r['made']) or 'nothing (already there; tls renew for a new certificate)'}")
                 tls_show(out)
                 if r["made"]:
-                    out("Now: systemctl --user restart rudder-scheduler (change pages, 8790) and the *-mcp-https "
+                    out("Now: systemctl --user restart rudder-scheduler (change pages, 8794) and the *-mcp-https "
                         "units you use")
         elif a.area == "user":
             if a.cmd == "add":
@@ -129,6 +209,14 @@ def main(argv: list[str], out=print) -> int:
                 users.remove(a.name)
                 _log(f"HTTP user removed: {a.name}")
                 out(f"{a.name} removed (running servers: within 10 minutes, or restart them)")
+            elif a.cmd == "show":
+                _user_show(a.name.lower(), out)
+            elif a.cmd == "chat":
+                _user_chat(a, out)
+            elif a.cmd == "seen":
+                _user_seen(out)
+            elif a.cmd == "access":
+                _user_access(a, out)
             else:
                 for r in users.listing() or [{"user": "(none)", "role": "", "created": ""}]:
                     out(f"{r['user']:20} {r['role']:9} created {r['created'] or '-'}")

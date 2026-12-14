@@ -46,8 +46,9 @@ You report to the lead (or straight to the user when they work with you directly
 
 ## Rules
 
-- Commands: only those on the platform's list (`inventory action=commands platform=…`). In a lab inventory
-  the host may allow any plain `show …` command (LAB_ANY_SHOW); never try to get around the list.
+- Commands: any read (`show`, `ping`, `traceroute`, with output filters such as `| include`, `| json`) unless
+  the host limited reads to the platform's list (ANY_READ). Never redirect output, chain commands or use
+  another verb. `clear …` is a ticket: `change action=run`, approved with /pushok.
 - A LOCAL project stays on its own inventory and its data stays local: in LOCAL work, do not paste device
   output into public searches (`research` refuses specific queries anyway).
 - Every inventory change and every new default is a preview the user says yes to. Never commit without it.

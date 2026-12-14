@@ -187,4 +187,41 @@ def test_cli_prints_the_password_once_and_logs_no_secret(env):
     lines.clear()
     assert cli.main(["http", "show"], out=lines.append) == 0
     text = "\n".join(lines)
-    assert ":8791/mcp" in text and ":8792/mcp" in text and ":8793/mcp" in text and pw not in text
+    assert ":8791/mcp" in text and ":8793/mcp" in text and ":8792/mcp" in text and pw not in text
+
+def test_inventory_levels_over_http(env):
+    from fastmcp import Client, FastMCP
+    from fastmcp.client.transports import StreamableHttpTransport
+    from fastmcp.exceptions import ToolError
+    from navigator_gate import access
+    m = FastMCP("toy")
+
+    @m.tool()
+    def device(action: str, inventory: str | None = None) -> dict:
+        return {"read": inventory}
+
+    @m.tool()
+    def change(action: str, inventory: str | None = None) -> dict:
+        return {"change": action}
+    eng = users.add("eng", "engineer")
+    d = users._load()
+    access.set_levels(d, "eng", {"*": "NONE", "PALAB2": "RO"})
+    users._save(d)
+    port = _free_port()
+    srv, th = _run(gate.build(m, "NAVIGATOR"), port)
+    url = f"http://127.0.0.1:{port}/mcp"
+
+    async def call(tool, args):
+        async with Client(StreamableHttpTransport(url, headers={"Authorization": f"Bearer eng.{eng}"})) as c:
+            try:
+                return (await c.call_tool(tool, args)).data
+            except ToolError as e:
+                return str(e)
+    try:
+        assert asyncio.run(call("device", {"action": "read", "inventory": "PALAB2"})) == {"read": "PALAB2"}
+        assert "no access to inventory DC_CORE" in asyncio.run(call("device", {"action": "read", "inventory": "DC_CORE"}))
+        assert "needs RW" in asyncio.run(call("change", {"action": "propose", "inventory": "PALAB2"}))
+    finally:
+        srv.should_exit = True
+        th.join(5)
+    assert '"result": "denied (inventory)"' in (env / "state" / "http-access.log").read_text()

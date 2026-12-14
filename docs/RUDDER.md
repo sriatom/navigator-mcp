@@ -159,7 +159,7 @@ Details: [Scheduled changes](SCHEDULER.md).
   `ticket_id`. Every change in that project carries it and can be found by it.
 - **Finding tickets:** `change action=list` filters by date, device, inventory, requester, platform, state,
   outside ticket ID and project. In chat: "failed changes this week", "changes for CHG0012345".
-- **Change pages:** with pages on, each ticket has a read-only web page (TCP 8790, HTTPS with the local CA).
+- **Change pages:** with pages on, each ticket has a read-only web page (TCP 8794, HTTPS with the local CA).
   It shows who asked, each device's full diff, the lines, the verify commands and the progress. It cannot
   approve or change anything, the code is never on it, and secret-looking values in the diff are masked.
   Each link is random per ticket.
@@ -186,6 +186,14 @@ model: the chat gets record names, and a local model reads the files. The config
 RUDDER, not through the chat model. The approval request does carry the diff to your approval channel, so
 keep that channel private; with change pages on, a long diff stays on your network and the message has only
 a summary and the link. See [Cloud and local models](LOCAL_MODELS.md).
+
+## Reads and clear commands
+
+| Setting / command | Effect |
+|---|---|
+| `ANY_READ: all` (default) | Any read runs on every inventory and platform without being on the list: `show`, `ping`, `traceroute`, with output filters (`\| include`, `\| exclude`, `\| section`, `\| json`, `\| display json`, `\| count`, `\| last`, `\| no-more`...). Refused: redirect / tee / append / save pipes, `;` `&` `<` `>` `$(` and newlines, flood ping, more than 1000 pings, and every other verb (configure, copy, reload, debug, request, bash...). |
+| `ANY_READ: labs` / `off` | Only in `LAB_INVENTORIES` / nowhere: then only the platform's command list. `LAB_ANY_SHOW: true` still opens labs. |
+| `clear …` | Never a read. `change action=run` (RUDDER `change_exec_propose`) makes a ticket: the approval request lists the commands, flags wide ones (`*`, `all`) and says they cannot be rolled back; after `/pushok` RUDDER runs them once in exec mode, answering `[confirm]`. Never allowed, even approved: `clear configure / startup / line / vty / logging / license / boot / crypto ca`... Not through delegated servers, vManage or FortiGate tools. |
 
 ## Who may skip /pushok
 

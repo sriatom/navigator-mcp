@@ -121,3 +121,25 @@ def test_model_command_unwrap(G):
                                "how to configure hsrp", "SECRET node", "a\nb\nc"])
 def test_same_rules_as_research(G, q):
     assert G.check_generic(q, ["SECRET"]) == research.check_generic(q, ["SECRET"])
+
+
+def test_chat_identity_stamp(G, monkeypatch):
+    """Merge step 1b: the latest speaker of a conversation stamps NAVIGATOR's tool calls; NAVIGATOR verifies it."""
+    from navigator_gate import identity
+    monkeypatch.setenv("NAVIGATOR_CONFIG_DIR", str(G.home / ".config/navigator"))
+    monkeypatch.delenv("NAVIGATOR_CHAT_KEY", raising=False)
+    identity.make_key()
+    entry = SimpleNamespace(session_key="agent:x:slack:group:T1:C1:th1", origin=None)
+    store = SimpleNamespace(lookup_by_session_id=lambda sid: entry if sid == "sess-1" else None)
+    G.on_gateway_dispatch(event=SimpleNamespace(text="hello"), session_store=store)
+    G.on_admission(session_key=entry.session_key, platform="slack",
+                   source={"platform": "slack", "user_id": "U0SRI", "user_name": "Pat"})
+    r = G.on_stamp(tool_name="mcp__navigator__inventory", args={"action": "list", "_navigator_caller": "fake"},
+                   session_id="sess-1")
+    c = identity.verify(r["args"]["_navigator_caller"])
+    assert r["action"] == "modify" and c["p"] == "slack" and c["u"] == "U0SRI" and c["n"] == "Pat"
+    assert G.on_stamp(tool_name="terminal", args={}, session_id="sess-1") is None          # only NAVIGATOR's tools
+    r = G.on_stamp(tool_name="mcp__navigator__inventory", args={"_navigator_caller": "fake"}, session_id="cron-9")
+    assert r == {"action": "modify", "args": {"_navigator_caller": ""}}                     # no speaker: no stamp
+    blocked = call(G, "terminal", command="cat ~/.config/navigator/chat-identity.key")
+    assert blocked and blocked.get("action") == "block"

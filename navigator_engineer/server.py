@@ -4,7 +4,8 @@ The only MCP server an agent sees. ATLAS (inventory, interview, render) and RUDD
 tickets) run inside it as libraries; every inventory, device and change call is checked here first:
   1. the project (or ad hoc work) and its MODE; LOCAL projects stay on their own inventory;
   2. the inventory must be one this consumer may use (ATLAS's consumer filter);
-  3. commands: the platform allowlist (plus LAB_ANY_SHOW in lab inventories, RUDDER's rule);
+  3. commands: any safe read (show / ping / traceroute with output filters; ANY_READ, RUDDER's rule), or the
+     platform allowlist where the host turned that off;
   4. writes only as change tickets: propose -> the user's /pushok on the approval channel -> apply.
 Device output goes to the project's RECORDS/DEVICES/ and a line in its RUNLOG.md; an open troubleshooting
 session also gets every call. Credentials stay in atlas-link; no tool returns a secret.
@@ -504,7 +505,7 @@ def adapter(action: str, inventory: str | None = None, devices: list[str] | None
 
 
 # ------------------------------------------------------------------ 6. change (RUDDER tickets)
-CHANGE_ACTIONS = ("propose", "schedule", "status", "apply", "cancel", "list", "investigate")
+CHANGE_ACTIONS = ("propose", "run", "schedule", "status", "apply", "cancel", "list", "investigate")
 
 
 @_tool()
@@ -517,7 +518,7 @@ def change(action: str, ticket: str | None = None, inventory: str | None = None,
            until: str | None = None, device: str | None = None, platform: str | None = None,
            state: str | None = None, ticket_id: str | None = None, limit: int = 50,
            finding: str | None = None, alternative: list[str] | None = None, new_ticket: str | None = None,
-           wait_min: int | None = None):
+           wait_min: int | None = None, commands: list[str] | None = None):
     """Configuration changes, always approved by the user out of band (/pushok on their approval channel).
     Reads (show commands) never need a ticket or an approval: use `device`.
 
@@ -543,6 +544,11 @@ def change(action: str, ticket: str | None = None, inventory: str | None = None,
                 alternative as a NEW change with all the other items. Never drop an item silently; say when the
                 syntax was your choice, not the user's.
                 Never write a result yourself: RUDDER posts the one result in this chat after approval.
+      run       inventory, devices, commands, description (+ at, wait_min): exec-mode commands that change state
+                without configuration, `clear ...` only ("clear ip bgp 10.0.0.2 soft", "clear counters
+                Ethernet1"). A ticket like any change: the user approves with /pushok, then RUDDER runs them
+                once (no rollback). clear configure / startup / line / logging / license are never allowed.
+                Never run a clear any other way; reads (show, ping, traceroute) need no ticket.
       investigate  ticket (a failed, refused change), finding (why it was refused), alternative (lines that
                 work), new_ticket (the new proposal, if made)
       schedule  ticket, at: set or move the time (a NEW approval is needed)
@@ -569,6 +575,15 @@ def change(action: str, ticket: str | None = None, inventory: str | None = None,
         res = _call(_fn(R.change_propose), sc.inventory, devices, lines, description, verify_commands, expect,
                     save, at, timezone, notice_sec, reply_to, requested_by, sc.project, ptid, wait_min)
         sc.log(f"change propose on {devices} in {sc.inventory}: {description}" + (f" at {at}" if at else ""),
+               f"ticket {res.get('ticket')} {res.get('state') or res.get('status') or ''}")
+        return res
+    if a == "run":
+        _need(a, devices=devices, commands=commands, description=description)
+        sc = Scope(project, inventory)
+        ptid = (Projects(sc.s).show(sc.project).get("ticket_id") if sc.project else None)
+        res = _call(_fn(R.change_exec_propose), sc.inventory, devices, commands, description, reply_to,
+                    requested_by, sc.project, ptid, wait_min, at, timezone, notice_sec)
+        sc.log(f"change run on {devices} in {sc.inventory}: {'; '.join(commands or [])}",
                f"ticket {res.get('ticket')} {res.get('state') or res.get('status') or ''}")
         return res
     _need(a, ticket=ticket)
@@ -937,7 +952,13 @@ def main() -> None:
                     help="HTTPS with logins on navigator.yml HTTP.BIND and HTTP.PORTS.NAVIGATOR (navigator_gate)")
     ap.add_argument("--http", help="host:port: HTTPS with logins on this address instead")
     ap.add_argument("--no-tls", action="store_true", help="plain HTTP with logins, 127.0.0.1 only (tests)")
+    ap.add_argument("command", nargs="?", choices=["chat-key"],
+                    help="chat-key: create the key that signs chat identities (navigator_gate.identity)")
     a = ap.parse_args()
+    if a.command == "chat-key":
+        from navigator_gate import identity
+        print(f"chat identity key: {identity.make_key()} (mode 600; never share it)")
+        return
     if a.serve or a.http:
         from navigator_gate import gate
         try:
@@ -945,7 +966,19 @@ def main() -> None:
         except gate.GateError as e:
             raise SystemExit(f"navigator-mcp: {e}") from None
     else:
+        stdio_identity(mcp)
         mcp.run(show_banner=False)
+
+
+def stdio_identity(server) -> str:
+    """For a chat bot over stdio (env NAVIGATOR_CHAT_IDENTITY): strip and check the caller stamp, and in enforce
+    mode run the gate's role and inventory checks for that user, as over HTTPS. Returns the mode."""
+    from navigator_gate import gate, identity
+    m = identity.mode()
+    server.add_middleware(identity.middleware())      # always: a stamped call must not reach the tool
+    if m == "enforce":
+        server.add_middleware(gate.role_middleware("NAVIGATOR"))
+    return m
 
 
 if __name__ == "__main__":

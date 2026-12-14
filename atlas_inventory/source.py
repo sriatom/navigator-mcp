@@ -34,7 +34,9 @@ import httpx
 
 from . import config, inventory, vault
 
-KINDS = ("netbox", "nautobot")
+KINDS = ("netbox", "nautobot", "cvp", "cvaas", "netbrain")    # source_more.py: CloudVision, NetBrain
+LOGIN_KINDS = ("netbrain",)                                  # a LOGIN credential, not an API token
+NEW_POLICIES = ("add", "review")
 OWNED = ("DEVICE_NAME", "DEVICE_ADDR", "OS", "VENDOR", "IS_ENABLED")
 OWNED_TAGS = ("SITE", "ROLE")
 MATCH_KEYS = ("ROLE", "SITE", "TAG", "PLATFORM")
@@ -81,6 +83,13 @@ def _ip(v) -> str | None:
         return str(ipaddress.ip_interface(str(a)).ip)
     except ValueError:
         return None
+
+
+def _url_ok(url: str) -> str:
+    u = str(url or "").rstrip("/")
+    if not re.match(r"^https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~/-]*)?$", u):
+        raise SourceError("URL: give https://host[:port][/path], without a user name or password")
+    return u
 
 
 class Source:
@@ -148,10 +157,16 @@ class Nautobot(Source):
         return d
 
 
-def client(kind: str, url: str, token: str, verify: bool = True, transport=None) -> Source:
+def client(kind: str, url: str, token: str, verify: bool = True, transport=None, user: str | None = None,
+           tenant: str | None = None, domain: str | None = None):
     k = str(kind or "").lower()
     if k not in KINDS:
         raise SourceError(f"SOURCE must be one of {', '.join(KINDS)}")
+    from . import source_more
+    if k in ("cvp", "cvaas"):
+        return source_more.CloudVision(url, token, verify, transport, kind=k)
+    if k == "netbrain":
+        return source_more.NetBrain(url, user or "", token, verify, transport, tenant, domain)
     return (NetBox if k == "netbox" else Nautobot)(url, token, verify, transport)
 
 
@@ -161,11 +176,18 @@ def open_source(cfg: config.Config, src: dict, consumer: str | None = None, tran
     if not tag:
         raise SourceError("META.SOURCE.AUTH_CREDENTIAL is not set (an API_TOKEN credential tag)")
     cred = vault.get_credential(cfg, tag, consumer)
-    token = cred.get("API_KEY") or cred.get("TOKEN")
-    if not token:
-        raise SourceError(f"credential {tag} has no API_KEY")
+    kind = str(src.get("TYPE") or "").lower()
+    if kind in LOGIN_KINDS:
+        token = cred.get("LOGIN_PASSWORD") or cred.get("PASSWORD")
+        if not (token and cred.get("USERNAME")):
+            raise SourceError(f"credential {tag} needs USERNAME and LOGIN_PASSWORD (a LOGIN credential)")
+    else:
+        token = cred.get("API_KEY") or cred.get("TOKEN")
+        if not token:
+            raise SourceError(f"credential {tag} has no API_KEY")
     try:
-        return client(src.get("TYPE"), src.get("URL"), token, bool(src.get("VERIFY_TLS", True)), transport)
+        return client(kind, src.get("URL"), token, bool(src.get("VERIFY_TLS", True)), transport,
+                      user=cred.get("USERNAME"), tenant=src.get("TENANT"), domain=src.get("DOMAIN"))
     finally:
         del token, cred
 
@@ -223,20 +245,25 @@ class Plan:
     disabled: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)     # devices left out, with why (warnings)
     errors: list[str] = field(default_factory=list)       # block the commit
+    pending: list[dict] = field(default_factory=list)     # new devices waiting for an OK (NEW_DEVICES review)
+    excluded: list[str] = field(default_factory=list)     # deselected (EXCLUDE): never added
 
     def summary(self, where: str) -> list[str]:
         def few(xs):
             return ", ".join(xs[:15]) + (f" (+{len(xs) - 15} more)" if len(xs) > 15 else "")
         out = [f"from {where}: add {len(self.added)}, change {len(self.changed)}, "
-               f"disable {len(self.disabled)} (gone from the source)"]
+               f"disable {len(self.disabled)} (gone from the source or deselected)"]
         out += [f"add: {few(self.added)}"] if self.added else []
         out += [f"change: {x}" for x in self.changed[:30]]
         out += [f"disable: {few(self.disabled)}"] if self.disabled else []
+        out += [f"deselected, left out: {few(self.excluded)}"] if self.excluded else []
+        out += [f"new, waiting for your OK (NEW_DEVICES review): {few([d['name'] for d in self.pending])}"] \
+            if self.pending else []
         return out
 
 
 def plan(current: list[dict], devices: list[Device], src: dict, cat, cred_tags: set[str],
-         defaults: dict | None = None) -> Plan:
+         defaults: dict | None = None, approve=None) -> Plan:
     """What the inventory looks like after this import / sync. Pure: no I/O."""
     kind = str(src.get("TYPE") or "netbox").lower()
     rules = parse_cred_map(src.get("CRED_MAP"))
@@ -245,12 +272,21 @@ def plan(current: list[dict], devices: list[Device], src: dict, cat, cred_tags: 
             raise SourceError(f"CRED_MAP: credential tag {tag} does not exist; create it first (credential_new)")
     pmap = {str(k): str(v).upper() for k, v in (src.get("PLATFORM_MAP") or {}).items()}
     defaults = defaults or {}
+    # Sources (CloudVision above all) list devices in any order, and each read may differ: sort, so the preview
+    # and the commit build the same file and the preview's code still matches.
+    devices = sorted(devices, key=lambda d: (d.name.lower(), d.sid))
     out = [dict(r) for r in current if isinstance(r, dict)]
     by_sid = {str(r["SOURCE_ID"]): i for i, r in enumerate(out) if r.get("SOURCE_ID")}
     by_name = {str(r.get("DEVICE_NAME") or r.get("DEVICE_ID") or "").upper(): i for i, r in enumerate(out)}
     p = Plan(records=out)
     seen, names = set(), set()
+    exclude = {str(x) for x in (src.get("EXCLUDE") or [])}
+    review = str(src.get("NEW_DEVICES") or "add").lower() == "review"
+    approve = {str(x) for x in (approve or [])}
     for dev in devices:
+        if dev.sid in exclude:              # deselected: never added; a record it already has is disabled
+            p.excluded.append(dev.name or dev.sid)
+            continue
         seen.add(dev.sid)       # still in the source: a record is never disabled for a data problem here
         if not dev.name or not _NAME.match(dev.name):
             p.problems.append(f"{dev.sid} {dev.name!r}: not a usable device name; left out")
@@ -277,6 +313,9 @@ def plan(current: list[dict], devices: list[Device], src: dict, cat, cred_tags: 
             if idx is not None and out[idx].get("SOURCE_ID") and out[idx]["SOURCE_ID"] != dev.sid:
                 p.problems.append(f"{dev.name}: already in the inventory from {out[idx]['SOURCE_ID']}; left out")
                 continue
+        if idx is None and review and dev.sid not in approve:
+            p.pending.append({"sid": dev.sid, "name": dev.name, "addr": dev.addr, "os": pid})
+            continue
         if idx is None:
             conn = (plat.get("conn") or ["SSH"])[0]
             cred = cred_for(rules, dev, pid)
@@ -327,3 +366,30 @@ def plan(current: list[dict], devices: list[Device], src: dict, cat, cred_tags: 
             p.errors.append(f"{n} and {addrs[a]} have the same address {a}")
         addrs[a] = n
     return p
+
+
+def discover(cfg: config.Config, src: dict, records: list[dict], consumer: str | None = None,
+             transport=None) -> dict:
+    """Read only: every device the source has (after FILTER), each with what it is to this inventory:
+    new / in / disabled / excluded, plus records of this source that are gone. For the console's picker."""
+    s = open_source(cfg, src, consumer, transport)
+    devs = s.devices(src.get("FILTER"))
+    excl = {str(x) for x in (src.get("EXCLUDE") or [])}
+    by_sid = {str(r.get("SOURCE_ID")): r for r in records if isinstance(r, dict) and r.get("SOURCE_ID")}
+    rows, seen = [], set()
+    for d in devs:
+        seen.add(d.sid)
+        r = by_sid.get(d.sid)
+        st = ("excluded" if d.sid in excl else "new" if r is None
+              else "disabled" if r.get("IS_ENABLED") is False else "in")
+        changed = bool(r) and (r.get("DEVICE_NAME") != d.name or (d.addr and r.get("DEVICE_ADDR") != d.addr))
+        rows.append({"sid": d.sid, "name": d.name, "addr": d.addr or "", "platform": ", ".join(d.platform[:2]),
+                     "site": d.site, "role": d.role, "tags": d.tags, "active": d.active, "status": st,
+                     "changed": changed})
+    kind = str(src.get("TYPE") or "").lower()
+    for sid, r in by_sid.items():
+        if sid.startswith(kind + ":") and sid not in seen:
+            rows.append({"sid": sid, "name": str(r.get("DEVICE_NAME") or ""), "addr": str(r.get("DEVICE_ADDR") or ""),
+                         "platform": str(r.get("OS") or ""), "site": "", "role": "", "tags": [], "active": False,
+                         "status": "gone", "changed": False})
+    return {"devices": rows, "notes": list(getattr(s, "notes", []))}

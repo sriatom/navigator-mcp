@@ -90,6 +90,20 @@ def _c() -> Changes:
 
 
 @mcp.tool()
+def change_exec_propose(inventory: str, devices: list[str], commands: list[str], description: str,
+                        reply_to: str | None = None, requested_by: str | None = None, project: str | None = None,
+                        ticket_id: str | None = None, wait_min: int | None = None, at: str | None = None,
+                        timezone: str | None = None, notice_sec: int | None = None) -> dict:
+    """Propose exec-mode commands that change state without configuration: `clear ...` only (e.g.
+    ["clear ip bgp 10.0.0.2 soft", "clear counters Ethernet1"]). Nothing runs yet: the user approves with /pushok
+    on the approval channel, then RUDDER runs them once, in exec mode (they cannot be rolled back). Never allowed,
+    even approved: clear configure / startup / line / logging / license and the like. Same approval, expiry,
+    schedule (at) and audit as change_propose; reply_to / requested_by are set by the MCP host."""
+    return _call(_c().propose_exec, inventory, devices, commands, description, reply_to, requested_by, project,
+                 ticket_id, wait_min, at, timezone, notice_sec)
+
+
+@mcp.tool()
 def change_propose(inventory: str, devices: list[str], lines: list[str] | dict[str, list[str]], description: str,
                    verify_commands: list[str] | None = None, expect: dict[str, list[str]] | None = None,
                    save: bool = False, at: str | None = None, timezone: str | None = None,

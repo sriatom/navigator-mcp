@@ -227,3 +227,12 @@ def test_front_door_takes_per_device_lines(mx, monkeypatch):
     fn = getattr(nav.change, "fn", nav.change)
     fn(action="propose", inventory="FAB", lines=PER, description="front door")
     assert seen == {"devices": [A, B], "lines": PER}
+
+
+def test_waiting_approval_tells_the_model_to_show_the_diff_first(mx):
+    st = mx["c"].propose("FAB", [A, B], PER, "diff shown before the approval")
+    assert st["state"] == "waiting_approval"
+    nxt = st["next"]
+    assert nxt.startswith("First show the user what will change")
+    assert nxt.index("diff") < nxt.index("approve")
+    assert all(d.get("diff") or d.get("lines") for d in st["devices"])

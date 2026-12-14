@@ -1,6 +1,6 @@
 # systemd user unit: rudder-mcp over HTTPS with logins (navigator_gate). Install: docs/HTTPS.md.
 [Unit]
-Description=RUDDER MCP server over HTTPS (port 8793)
+Description=RUDDER MCP server over HTTPS (port 8792)
 After=network-online.target atlas-link.service
 Wants=atlas-link.service
 

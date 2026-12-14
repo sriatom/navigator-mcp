@@ -1,9 +1,9 @@
 """Read-only web pages for change tickets, served by rudder-scheduler (no extra service).
 
-  APPROVAL.WEB_BIND   "192.0.2.240:8790" (host:port to listen on; empty = no pages)
+  APPROVAL.WEB_BIND   "192.0.2.240:8794" (host:port to listen on; empty = no pages)
   APPROVAL.WEB_URL    the base the links use, if not <scheme>://<WEB_BIND> (e.g. a Tailscale or proxy name)
   APPROVAL.WEB_TLS    auto (default): HTTPS when NAVIGATOR's local certificate exists (navigator-setup tls init,
-                      the same CA as the MCP servers on 8791-8793), else HTTP | on: HTTPS or no pages | off: HTTP
+                      the same CA as the MCP servers on 8791-8792), else HTTP | on: HTTPS or no pages | off: HTTP
   APPROVAL.PAGES_KEEP_DAYS  how long a finished ticket and its page are kept (default 90; retention.py
                          removes them in the daily clean-up). Replaces the old WEB_KEEP_MIN.
 

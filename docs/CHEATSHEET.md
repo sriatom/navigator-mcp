@@ -43,6 +43,11 @@ up, and the change is logged in `settings.log`.
 | `navigator-setup add KEY VALUE` / `remove KEY VALUE` | add to or remove from a list, e.g. `APPROVAL.APPROVERS` |
 | `navigator-setup` | the setup interview again, from the start |
 | `navigator-setup test-approval` | send a test code the current way and wait for your `/pushok` |
+| `navigator-setup user add <name>` / `user show <name>` | a NAVIGATOR user (also the HTTPS login) / what they have |
+| `navigator-setup user chat <name> --slack <ID>` | link a Slack (or `--telegram`) account: the chat bot acts as that user |
+| `navigator-setup user seen` | chat users the bot has met, and who they are linked to |
+| `navigator-setup user access <name> INV=RO ...` | per-inventory access: NONE, RO, RW, FULL |
+| `navigator-setup connect hermes --chat-identity enforce` | the bot runs every call as the linked user ([Chat users](CHAT_USERS.md)) |
 
 After a change, restart what reads the settings, then send `/reload-mcp` in chat:
 ```bash
@@ -266,7 +271,7 @@ SANITY_AGENT, SHIP_ENGINEER.
 | Tickets, device records (no project) | `~/.rudder` |
 | Projects (device records in `RECORDS/DEVICES`, troubleshooting in `RECORDS/TROUBLESHOOT`) | `/data/projects/<PROJECT>` and `ADHOC_WORK/` |
 | Lessons, scrambler maps, open troubleshooting sessions | `~/.navigator` (mode 700) |
-| Settings | `~/navigator/{bootstrap,rudder}.yml` (LAB_INVENTORIES, LAB_ANY_SHOW), `~/.config/navigator/navigator.yml` |
+| Settings | `~/navigator/{bootstrap,rudder}.yml` (LAB_INVENTORIES, ANY_READ, LAB_ANY_SHOW), `~/.config/navigator/navigator.yml` |
 | SearXNG | `~/searxng` (Docker, 127.0.0.1:8888); query logs in `<project>/RECORDS/PUBLIC_QUERIES.md` |
 
 ## Known gaps

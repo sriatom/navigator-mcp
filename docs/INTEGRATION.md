@@ -88,7 +88,7 @@ bash install.sh --hermes
 **Already installed?** Connect an agent host with one command:
 
 ```bash
-navigator-setup connect hermes [--profile P] [--approvals A] [--no-restart]
+navigator-setup connect hermes [--profile P] [--approvals A] [--no-restart] [--chat-identity off|log|enforce]
 navigator-setup connect cursor [--ssh-host user@host] [--write]
 navigator-setup connect claude
 ```
@@ -96,8 +96,11 @@ navigator-setup connect claude
 What `connect hermes` does:
 
 - makes the profile with `hermes profile create` if it is missing;
-- copies the `navigator-reply` and `navigator-qc` plugins and the chat SOUL. An existing `SOUL.md` is kept,
-  and NAVIGATOR's rules go to `SOUL.navigator.md`;
+- copies the `navigator-guard`, `navigator-reply` and `navigator-qc` plugins and the chat SOUL. An existing
+  `SOUL.md` is kept, and NAVIGATOR's rules go to `SOUL.navigator.md`. A `pip install` has the plugins in the
+  package, so no repository checkout is needed;
+- makes the chat identity key and sets `NAVIGATOR_CHAT_IDENTITY` (`log` unless you say otherwise), so each
+  Slack or Telegram user can later run as their own NAVIGATOR user ([Chat users](CHAT_USERS.md));
 - adds `mcp_servers.navigator` and the plugins to `config.yaml`. Comments are kept and a backup is made first;
 - sets `APPROVAL.REPLY_PROFILES` and restarts the gateway.
 

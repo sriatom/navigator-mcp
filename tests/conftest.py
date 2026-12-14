@@ -85,3 +85,13 @@ def vault(tmp_path, monkeypatch):
 def _no_host_tls(tmp_path, monkeypatch):
     """Tests never use the host's real TLS files (change pages would switch to HTTPS)."""
     monkeypatch.setenv("NAVIGATOR_TLS_DIR", str(tmp_path / "no-tls"))
+
+
+@pytest.fixture(autouse=True)
+def _no_chart_snapshots(tmp_path, monkeypatch):
+    """Applied changes take CHART snapshots when navigator-chart is installed; never in tests (they would land in
+    the host's real CHART store). test_chart_hook.py turns it back on where it tests it."""
+    from rudder_devices import chart_hook
+    monkeypatch.setattr(chart_hook, "_hooks", lambda: None)
+    monkeypatch.setenv("NAVIGATOR_CHART_HOME", str(tmp_path / "no-chart-home"))
+    monkeypatch.setenv("NAVIGATOR_CHART_PROJECTS", str(tmp_path / "no-chart-projects"))

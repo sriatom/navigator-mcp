@@ -34,7 +34,7 @@ What each of the three layers does today. Every row is built and in the `navigat
 | Interrupted tickets | A ticket cut off by a crash is marked `interrupted` with the devices to check; nothing is retried |
 | Change validation | Optional: candidate configs checked by a Batfish service before the approval, and the live configs again after the commit (a fail rolls back). Modes `none`, `batfish`, `netclaw` (NetClaw's Batfish service). Candidate configs for Arista and Cisco; PAN-OS and SD-WAN Manager are skipped |
 | Scheduled changes | Approved in advance, 30-second notice with a stop code, applied by `rudder-scheduler` |
-| Change pages | A read-only page per ticket, linked from the approval message (HTTPS on TCP 8790 with a local CA) |
+| Change pages | A read-only page per ticket, linked from the approval message (HTTPS on TCP 8794 with a local CA) |
 | One result per ticket | Posted once to the approval channel and once to the chat thread; a line the device refused is shown, never dropped |
 | Approval channels | Slack and Telegram through a Hermes approval bot; any other host through `rudder-approve` |
 | ServiceNow (built in) | Optional. `link`: read the ticket, write the diff, hash, validation and result back. `gate`: two-layer approval, where ServiceNow approves the change at a high level (change request in Implement, inside its window) and `/pushok` approves the exact config. Tested against a mocked ServiceNow API so far |

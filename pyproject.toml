@@ -1,6 +1,6 @@
 [project]
 name = "navigator-mcp"
-version = "0.3.6"
+version = "0.4.0"
 license = {text = "Apache-2.0"}
 description = "NAVIGATOR: MCP servers for network engineers: inventory and credentials (ATLAS), device reads and approved changes (RUDDER), projects, roles and QC (NAVIGATOR)"
 readme = "README.md"
@@ -51,12 +51,16 @@ packages = ["atlas_inventory", "rudder_devices", "navigator_engineer", "navigato
             "navigator_packs", "navigator_packs.arista", "navigator_packs.cisco",
             "navigator_packs.paloalto", "navigator_packs.fortinet", "navigator_packs.multivendor",
             "navigator_packs.juniper", "navigator_packs.aruba", "navigator_packs.f5",
-            "navigator_packs.checkpoint", "navigator_packs.generic"]
+            "navigator_packs.checkpoint", "navigator_packs.generic", "navigator_hermes"]
+
+[tool.setuptools.package-dir]
+navigator_hermes = "integrations/hermes"
 
 [tool.setuptools.package-data]
 atlas_inventory = ["catalog/*.yml", "templates/*.yml"]
 navigator_engineer = ["roles/*.md", "skills/*.md", "templates/*.md", "logo.svg"]
 navigator_packs = ["*/pack.yml", "*/commands.yml", "*/knowledge.md"]
+navigator_hermes = ["README.md", "*/__init__.py", "*/plugin.yaml", "soul/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

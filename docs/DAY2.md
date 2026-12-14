@@ -57,6 +57,7 @@ Claude Code and Cursor: reconnect the MCP server).
 | a password | `atlas-interview secret …` on the host, then *"test the login on …"* in the chat |
 | who may use an inventory | `atlas-interview run consumer_access --consumer <NAME>` |
 | HTTPS users | `navigator-setup user add / reset / role / remove / list` |
+| who in the chat may do what | `navigator-setup user chat / access / seen / show` ([Chat users](CHAT_USERS.md)) |
 
 After a change: `systemctl --user restart rudder-scheduler`, then restart the agent host.
 Full list: [The setup interview](INTERVIEW.md#5-changing-it-later).

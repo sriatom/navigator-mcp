@@ -17,6 +17,7 @@ import yaml
 from .paths import users_file, write_private
 
 ROLES = ("admin", "engineer")
+PROTECTED = "admin"                                 # the built-in admin: never deleted or demoted (access.py)
 NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
 N, R, P = 2 ** 14, 8, 1
 
@@ -89,6 +90,8 @@ def set_role(name: str, role: str) -> None:
         raise UserError(f"no user {name}")
     if role not in ROLES:
         raise UserError(f"role: one of {', '.join(ROLES)}")
+    if name == PROTECTED and role != "admin":
+        raise UserError(f"{PROTECTED} is the built-in admin: it always keeps the admin role")
     users[name]["ROLE"] = role
     _save(users)
 
@@ -97,6 +100,8 @@ def remove(name: str) -> None:
     users = _load()
     if name not in users:
         raise UserError(f"no user {name}")
+    if name == PROTECTED:
+        raise UserError(f"{PROTECTED} is the built-in admin and cannot be deleted")
     del users[name]
     _save(users)
 
@@ -117,3 +122,59 @@ def verify(name: str, password: str) -> str | None:
 
 
 _DUMMY = _hash("not-a-password", b"0123456789abcdef")
+
+
+# ------------------------------------------------------------------ chat accounts and inventory access
+def _need(users: dict, name: str) -> dict:
+    if name not in users:
+        raise UserError(f"no user {name} (add it first: navigator-setup user add {name})")
+    return users[name]
+
+
+def set_chat(name: str, links: dict) -> list[str]:
+    """Link chat accounts to a user: {"slack": "U01ABC", "telegram": "123"}; "" or None unlinks that platform.
+    A chat account links to one user only: it moves from anyone who had it. Returns what changed."""
+    from . import identity
+    d = _load()
+    _need(d, name)
+    changed = []
+    for p, v in links.items():
+        try:
+            if identity.set_link(d, name, p, v or None):
+                changed.append(f"{p} {'linked to ' + v if v else 'unlinked'}")
+        except identity.IdentityError as e:
+            raise UserError(str(e)) from None
+    if changed:
+        _save(d)
+    return changed
+
+
+def set_access(name: str, levels: dict | None, default: str | None = None) -> list[str]:
+    """Per-inventory levels (NONE / RO / RW / FULL). `levels` {INVENTORY: LEVEL} are added to what the user has;
+    `default` sets "*" (every other inventory). Neither = back to the role default. Returns what changed."""
+    from . import access
+    d = _load()
+    u = _need(d, name)
+    try:
+        if levels is None and default is None:
+            new = None
+        else:
+            new = dict(access.table(u))
+            if default is not None:
+                new[access.ALL] = default
+            new.update(levels or {})
+        changed = access.set_levels(d, name, new)
+    except ValueError as e:
+        raise UserError(str(e)) from None
+    if changed:
+        _save(d)
+    return changed
+
+
+def show(name: str) -> dict:
+    """One user: role, dates, linked chat accounts and inventory levels ("*" = every other inventory)."""
+    from . import access
+    u = _need(_load(), name)
+    return {"user": name, "role": u.get("ROLE"), "created": u.get("CREATED"),
+            "disabled": str(u.get("HASH") or "").startswith("!"),
+            "chat": dict(u.get("CHAT_IDS") or {}), "access": access.table(u)}

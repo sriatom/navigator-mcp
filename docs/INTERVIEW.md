@@ -39,7 +39,7 @@ the new way** and nothing is saved until someone approves it there. Every file i
 change is logged in `<STATE_PATH>/settings.log`. Afterwards restart `rudder-scheduler` and the MCP host.
 
 Not asked, set with `navigator-setup set`: `APPROVAL.REPLY_PROFILES` (chat bots that may post results in a
-thread), `APPROVAL.WEB_BIND` / `WEB_URL` (change pages on TCP 8790), `APPROVAL.TTL_MIN` (minutes a ticket
+thread), `APPROVAL.WEB_BIND` / `WEB_URL` (change pages on TCP 8794), `APPROVAL.TTL_MIN` (minutes a ticket
 may wait, default 30; one change can ask for its own wait), `APPROVAL.MENTION`.
 
 ## 2. Inventories
@@ -125,7 +125,7 @@ MODELS:
 ## 4b. HTTPS for remote clients (optional)
 
 The interview's last question: let MCP clients on other machines connect over HTTPS with a login
-(ports 8791-8793)? **yes** makes the local CA, the server certificate and a first **admin** user, and prints
+(ports 8791-8792)? **yes** makes the local CA, the server certificate and a first **admin** user, and prints
 that user's password once. Details, more users and connecting Claude Code / Cursor / Hermes: [HTTPS.md](HTTPS.md).
 
 ## 4c. The recovery key and a first backup
@@ -168,6 +168,7 @@ Not asked, set with `navigator-setup set`: `VALIDATION.POST_PUSH false` (no chec
 | change validation | `navigator-setup set VALIDATION.MODE batfish VALIDATION.HOST 127.0.0.1` (also `PORT`, `ON_UNREACHABLE`, `POST_PUSH`, `TIMEOUT`); `VALIDATION.MODE none` turns it off |
 | recovery key, backup, restore | `navigator-setup recovery init/check`, `navigator-setup backup`, `navigator-setup restore FILE` ([BACKUP.md](BACKUP.md)) |
 | HTTPS users and certificate | `navigator-setup user add/reset/role/remove/list`, `navigator-setup tls init/renew/show`, `navigator-setup http show` |
+| Chat users (Slack, Telegram) | `navigator-setup user chat/access/seen/show`, `navigator-setup connect hermes --chat-identity` ([Chat users](CHAT_USERS.md)) |
 | an inventory or a record | chat: "add a device …" / "change the ADAPTER of EDGE1 to ssh" (preview, yes) |
 | a password | host: `atlas-interview secret …`; then "test the login on …" |
 | who may use an inventory | host: `atlas-interview run consumer_access --consumer <NAME>` |

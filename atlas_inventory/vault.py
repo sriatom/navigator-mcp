@@ -39,7 +39,9 @@ NONCE_LEN = 12
 # TAG IS_ENABLED DESCRIPTION CACHE_TIMEOUT | USERNAME LOGIN_PASSWORD ENABLE_PASSWORD |
 # HOST FROM PORT TLS AUTH_USER AUTH_PASS (a mail entry).
 NON_SECRET_FIELDS = frozenset({"TAG", "IS_ENABLED", "DESCRIPTION", "TYPE", "CACHE_TIMEOUT",
-                               "HOST", "FROM", "PORT", "TLS"})
+                               "HOST", "FROM", "PORT", "TLS", "PENDING"})
+# PENDING: a LOGIN credential made without its password (e.g. from an offline collection, where the password never
+# reaches the server). It is valid to reference; serving it is refused until the host sets the password.
 
 
 class VaultError(Exception):
@@ -314,6 +316,9 @@ def get_credential(cfg: config.Config, tag: str, consumer: str | None = None) ->
         raise VaultError(f"credential {tag} not found")
     if found.get("IS_ENABLED") is False:
         raise VaultError(f"credential {tag} is disabled")
+    if found.get("PENDING") and not any(found.get(f) for f in ("LOGIN_PASSWORD", "PASSWORD")):
+        raise VaultError(f"credential {tag} has no password yet (PENDING): set it on the host with "
+                         f"atlas-interview run credential_update --tag {tag}, then atlas-interview secret")
     fields = list(_secret_fields(found))
     key = load_key(cfg) if any(is_encrypted(v) for _, v in fields) else None
     cred = Credential({f: decrypt_value(key, str(tag), f, v) if is_encrypted(v) else str(v)
