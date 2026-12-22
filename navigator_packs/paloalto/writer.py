@@ -44,7 +44,9 @@ DENY = [r"^(?!\s*(set|delete)\s)",
 REFUSED = re.compile(r"Invalid syntax|Unknown command|Server error|Validation Error|is not a valid|is invalid|"
                      r"^\s*Error:|Unrecognized command", re.I | re.M)
 NOT_THERE = re.compile(r"(does not|doesn't) exist|No such node|Object doesn't exist", re.I)
-VOLATILE_ATTRS = {"admin", "dirtyId", "time", "loc"}
+# uuid: PAN-OS gives every new rule a fresh one on each candidate load, so a dry run never repeats it
+# (with it, the drift check before a commit failed every change that adds a security or NAT rule)
+VOLATILE_ATTRS = {"admin", "dirtyId", "time", "loc", "uuid"}
 SECRET_TAGS = {"phash", "password", "key", "secret", "pre-shared-key", "auth-key", "private-key",
                "passphrase", "authpwd", "privpwd", "community"}
 

@@ -46,11 +46,16 @@ class _Base:
 
 
 # --------------------------------------------------------------------------- netmiko (SSH)
+LOGIN_ATTEMPTS = 3        # SSH logins tried when the prompt does not come (netmiko ReadTimeout)
+LOGIN_RETRY_SEC = 5
+_login_sleep = time.sleep
+
+
 def _netmiko_connect(dev: dict, cred: dict, device_type: str, s: Settings, log: io.BytesIO | None = None):
     """log: a buffer for netmiko's session log (debug). netmiko masks the password and enable secret in it;
     the caller scrubs it again before it leaves RUDDER."""
     from netmiko import ConnectHandler
-    from netmiko.exceptions import NetmikoAuthenticationException, NetmikoTimeoutException
+    from netmiko.exceptions import NetmikoAuthenticationException, NetmikoTimeoutException, ReadTimeout
     from paramiko.ssh_exception import SSHException
     params = {"device_type": device_type, "host": dev["DEVICE_ADDR"], "port": int(dev.get("PORT") or 22),
               "username": cred.get("USERNAME", ""),
@@ -63,7 +68,17 @@ def _netmiko_connect(dev: dict, cred: dict, device_type: str, s: Settings, log: 
     if log is not None:
         params["session_log"] = log
     try:
-        conn = ConnectHandler(**params)
+        # the prompt can come late after login (PAN-OS: the SSH banner takes ~50 s on a busy VM, known issue K4);
+        # netmiko then raises ReadTimeout, which is not a NetmikoTimeoutException: try again, then report a
+        # timeout as a DeviceError so a change's all-or-nothing handling (and rollback) always runs
+        for attempt in range(1, LOGIN_ATTEMPTS + 1):
+            try:
+                conn = ConnectHandler(**params)
+                break
+            except ReadTimeout:
+                if attempt == LOGIN_ATTEMPTS:
+                    raise DeviceError("timeout", f"no prompt after SSH login ({LOGIN_ATTEMPTS} tries)") from None
+                _login_sleep(LOGIN_RETRY_SEC)
     except NetmikoAuthenticationException:
         raise DeviceError("auth_failed", "SSH login refused") from None
     except NetmikoTimeoutException:

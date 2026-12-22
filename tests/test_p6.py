@@ -522,3 +522,15 @@ def test_adapter_choice():
     assert isinstance(w, PanosWriter)
     r, _ = adapters.choose({"ID": "VIPTELA", "reads": "native:vmanage"}, {"CONN_TYPE": "VMANAGE_API"}, s)
     assert isinstance(r, Vmanage)
+
+
+def test_panos_diff_ignores_rule_uuid():
+    """A new rule gets a fresh uuid on every dry run: the diff (and the drift check) must not see it."""
+    import xml.etree.ElementTree as ET
+    from rudder_devices.panos import _canon
+    rule = '<entry name="ALLOW-NEW" uuid="{}"><action>allow</action></entry>'
+    a = _canon(ET.fromstring(rule.format("3692ecb9-c7da-4295-a35e-0b7618e0f0a7")))
+    b = _canon(ET.fromstring(rule.format("992920f9-4e50-4bb3-921e-a3eac28f1b69")))
+    assert a == b and "uuid" not in "\n".join(a)
+    c = _canon(ET.fromstring('<entry name="ALLOW-OTHER" uuid="x"><action>allow</action></entry>'))
+    assert c != a                                   # a real difference (the name) still shows
