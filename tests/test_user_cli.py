@@ -131,6 +131,7 @@ def test_connect_hermes_sets_the_mode_and_makes_the_key(env, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(h))
     monkeypatch.setenv("NAVIGATOR_HOME", str(Path(__file__).resolve().parent.parent))
     monkeypatch.setattr(connect, "_restart", lambda out, no: None)
+    monkeypatch.setattr(connect, "_hermes_bin", lambda: None)          # never the real Hermes of this host
     out = connect.hermes(reply_profiles=lambda p, o: None)
     env_ = yaml.safe_load((pdir / "config.yaml").read_text())["mcp_servers"]["navigator"]["env"]
     assert env_["NAVIGATOR_CHAT_IDENTITY"] == "log" and (env / "cfg" / "chat.key").is_file()

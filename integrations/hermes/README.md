@@ -16,4 +16,8 @@ The chat bot's profile has two model aliases, `cloud` and `local`. In a thread, 
 navigator-reply switches a thread to `local` when you ask for a LOCAL project. The rules are in
 `docs/LOCAL_MODELS.md`.
 
+The plugins run on Hermes's own Python and need no extra package. navigator-guard reads NAVIGATOR's settings with
+PyYAML or, where Hermes has only that, ruamel.yaml; with neither it blocks every tool.
+`navigator-setup connect hermes` has Hermes load the plugins once and says when one cannot.
+
 See `docs/APPROVALS.md` for the approval bot.

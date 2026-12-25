@@ -87,11 +87,47 @@ def _cfg() -> dict | None:
     return None
 
 
+def _ruamel_load(text: str):
+    """yaml.safe_load with ruamel.yaml, reading what PyYAML reads: YAML 1.1 (on / off / yes / no are booleans),
+    a bare y or n stays text, and the last of two equal keys wins (ruamel: booleans, and an error)."""
+    from ruamel.yaml import YAML
+    from ruamel.yaml.constructor import SafeConstructor
+
+    class Constructor(SafeConstructor):
+        def check_mapping_key(self, *_a, **_kw):
+            return True
+
+        def construct_yaml_bool(self, node):
+            text = self.construct_scalar(node)
+            return text if text in ("y", "Y", "n", "N") else super().construct_yaml_bool(node)
+
+    Constructor.add_constructor("tag:yaml.org,2002:bool", Constructor.construct_yaml_bool)
+    y = YAML(typ="safe", pure=True)
+    y.version = (1, 1)
+    y.Constructor = Constructor
+    return y.load(text)
+
+
+def _yaml_load():
+    """The YAML reader this Hermes has: PyYAML, or ruamel.yaml (all that Hermes has on Python 3.14). Neither: raises,
+    and the guard blocks every tool."""
+    try:
+        import yaml
+        return yaml.safe_load
+    except ImportError:
+        pass
+    try:
+        import ruamel.yaml  # noqa: F401
+    except ImportError as e:
+        raise ImportError("Hermes's Python has neither PyYAML nor ruamel.yaml") from e
+    return _ruamel_load
+
+
 def _yaml(path: str) -> dict:
-    import yaml
+    load = _yaml_load()
     try:
         with open(os.path.expanduser(path)) as fh:
-            return yaml.safe_load(fh) or {}
+            return load(fh.read()) or {}
     except FileNotFoundError:
         return {}
 

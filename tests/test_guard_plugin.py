@@ -1,6 +1,7 @@
 """navigator-guard (integrations/hermes/navigator-guard): private paths, LOCAL projects, web queries."""
 import importlib.util
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -143,3 +144,74 @@ def test_chat_identity_stamp(G, monkeypatch):
     assert r == {"action": "modify", "args": {"_navigator_caller": ""}}                     # no speaker: no stamp
     blocked = call(G, "terminal", command="cat ~/.config/navigator/chat-identity.key")
     assert blocked and blocked.get("action") == "block"
+
+
+# ------------------------------------------------------------------ both YAML parsers (Hermes on 3.14 has only ruamel)
+@pytest.fixture(params=["pyyaml", "ruamel"])
+def parser(request, monkeypatch):
+    if request.param == "ruamel":
+        pytest.importorskip("ruamel.yaml")
+        monkeypatch.setitem(sys.modules, "yaml", None)               # import yaml -> ImportError
+    return request.param
+
+
+SAMPLE = """a: on
+b: off
+c: yes
+d: No
+e: TRUE
+f: "on"
+g: y
+h: N
+i: 0o17
+j: 017
+k: 1:30
+l: ~
+m: [Yes, n, 1.5, 1_000]
+n: 2026-12-24
+on: key
+twice: first
+twice: last
+base: &b {x: 1, y: 2}
+merged:
+  <<: *b
+  x: 3
+"""
+
+
+def test_both_parsers_read_the_same(G, parser):
+    import datetime
+    assert G._yaml_load().__name__ == ("safe_load" if parser == "pyyaml" else "_ruamel_load")
+    f = G.home / "s.yml"
+    f.write_text(SAMPLE)
+    d = G._yaml(str(f))
+    assert d == {"a": True, "b": False, "c": True, "d": False, "e": True, "f": "on", "g": "y", "h": "N",
+                 "i": "0o17", "j": 15, "k": 90, "l": None, "m": [True, "n", 1.5, 1000],
+                 "n": datetime.date(2026, 12, 24), True: "key", "twice": "last", "base": {"x": 1, "y": 2},
+                 "merged": {"x": 3, "y": 2}}
+    assert all(type(d[k]) is bool for k in "abcde")
+    f.write_text("")
+    assert G._yaml(str(f)) == {} and G._yaml(str(G.home / "none.yml")) == {}
+
+
+def test_guard_works_with_either_parser(G, parser):
+    assert call(G, "mcp__navigator__inventory", action="list") is None
+    assert "private" in call(G, "terminal", command="cat ~/.atlas/data/CREDENTIALS.yml")["message"]
+    on(G, "s1", "https://api.example.com/v1")
+    assert call(G, "read_file", path=f"{G.ws}/SECRETJOB/CONFIG/x.txt")["action"] == "block"
+    on(G, "s2", "http://10.9.9.9:11434/v1")                          # MODELS.LOCAL.URL, from navigator.yml
+    assert call(G, "read_file", sid="s2", path=f"{G.ws}/SECRETJOB/CONFIG/x.txt") is None
+
+
+@pytest.mark.parametrize("text", ["PROJECT_ROOT: [unclosed\n", "just text\n", "a: !!python/object:os.system x\n"])
+def test_bad_settings_still_block_everything(G, parser, text):
+    (G.home / ".config/navigator/navigator.yml").write_text(text)
+    r = call(G, "mcp__navigator__inventory", action="list")
+    assert r["action"] == "block" and "every tool is blocked" in r["message"]
+
+
+def test_no_parser_blocks_everything(G, monkeypatch):
+    for m in ("yaml", "ruamel", "ruamel.yaml"):
+        monkeypatch.setitem(sys.modules, m, None)
+    r = call(G, "mcp__navigator__inventory", action="list")
+    assert r["action"] == "block" and "neither PyYAML nor ruamel.yaml" in r["message"]

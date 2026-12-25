@@ -31,8 +31,68 @@ def hermes_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(h))
     monkeypatch.setenv("NAVIGATOR_HOME", str(REPO))
     monkeypatch.setenv("NAVIGATOR_CHAT_KEY", str(tmp_path / "chat.key"))
-    monkeypatch.setattr(connect, "_restart", lambda out, no: out.append("gateway: (test)"))
+    monkeypatch.setattr(connect, "_restart", lambda out, no: out.append(f"gateway: (test) no_restart={no}"))
+    monkeypatch.setattr(connect, "_hermes_bin", lambda: None)          # never the real Hermes of this host
     return h
+
+
+FAKE_HERMES = """#!{py}
+# `hermes profile create NAME` and `hermes -p NAME plugins doctor DIR`, on this Python, without the modules in {hide}
+import importlib.util, os, sys
+for m in {hide}:
+    sys.modules[m] = None
+a = sys.argv[1:]
+if a[:2] == ["profile", "create"]:
+    os.makedirs(os.path.join(os.environ["HERMES_HOME"], "profiles", a[2]))
+elif a[2:4] == ["plugins", "doctor"] and {doctor}:
+    s = importlib.util.spec_from_file_location("p", os.path.join(a[4], "__init__.py"))
+    m = importlib.util.module_from_spec(s)
+    s.loader.exec_module(m)
+    m.register(type("Ctx", (), {{"__getattr__": lambda self, n: lambda *a, **k: None}})())
+else:
+    sys.exit("unknown command")
+"""
+
+
+def _fake_hermes(tmp_path, monkeypatch, hide=(), doctor=True):
+    import sys
+    f = tmp_path / "fake-hermes"
+    f.write_text(FAKE_HERMES.format(py=sys.executable, hide=repr(list(hide)), doctor=doctor))
+    f.chmod(0o755)
+    monkeypatch.setattr(connect, "_hermes_bin", lambda: str(f))
+
+
+def test_new_profile_shows_progress_and_checks_the_plugins(hermes_home, tmp_path, monkeypatch, capsys):
+    _fake_hermes(tmp_path, monkeypatch)
+    out, _ = _run(profile="newbot", approvals="okbot")
+    err = capsys.readouterr().err
+    assert "creating the Hermes profile newbot" in err and "creating the Hermes profile okbot" in err
+    assert "newbot: Hermes loads the plugins (navigator-guard, navigator-reply, navigator-qc)" in out
+    assert "okbot: Hermes loads the plugins (push-approve)" in out
+    assert "gateway: (test) no_restart=False" in out and not any("PROBLEM" in x for x in out)
+
+
+def test_guard_that_cannot_read_settings_is_reported(hermes_home, tmp_path, monkeypatch):
+    _fake_hermes(tmp_path, monkeypatch, hide=("yaml", "ruamel", "ruamel.yaml"))
+    out, _ = _run()
+    bad = [x for x in out if x.startswith("PROBLEM")]
+    assert len(bad) == 1 and "navigator-guard" in bad[0] and "block every tool" in bad[0] and "ruamel" in bad[0]
+    assert "gateway: (test) no_restart=True" in out              # not restarted into a broken bot
+
+
+def test_plugin_that_cannot_load_is_reported(hermes_home, tmp_path, monkeypatch):
+    _fake_hermes(tmp_path, monkeypatch, hide=("sqlite3",))        # navigator-reply imports it
+    out, _ = _run()
+    bad = [x for x in out if x.startswith("PROBLEM")]
+    assert len(bad) == 1 and "navigator-reply cannot load" in bad[0]
+
+
+def test_check_that_cannot_run_is_not_called_a_pass(hermes_home, tmp_path, monkeypatch):
+    assert any("plugins not checked (no `hermes` command" in x for x in _run()[0])
+    _fake_hermes(tmp_path, monkeypatch, doctor=False)             # a Hermes without `plugins doctor`
+    out, _ = _run()
+    assert any("plugins not checked" in x and "exit code 1" in x for x in out)
+    assert not any("Hermes loads" in x or "PROBLEM" in x for x in out)
 
 
 def _run(**kw):

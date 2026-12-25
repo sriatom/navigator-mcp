@@ -15,6 +15,8 @@ hermes   on this host: makes the chat profile if Hermes has none by that name, c
 cursor   prints an "Add to Cursor" link and the mcp.json entry for a PC that reaches this host over SSH;
          --write puts the entry in ~/.cursor/mcp.json here (Cursor on this host).
 claude   prints the `claude mcp add` command.
+         At the end Hermes itself loads the plugins once, as a check; when one cannot load, or the guard cannot
+         read NAVIGATOR's settings, the result says so and the gateway is not restarted.
 Every step is skipped when it is already done, so running it again is safe.
 """
 from __future__ import annotations
@@ -28,6 +30,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -216,6 +219,11 @@ def _hermes_bin() -> str | None:
                                            if p.is_file()), None)
 
 
+def _progress(msg: str) -> None:
+    """Shown at once (the results come at the end); stderr, so the results stay clean when piped."""
+    print(msg, file=sys.stderr, flush=True)
+
+
 def _profile(name: str, description: str, out: list[str]) -> tuple[Path, bool]:
     pdir = _hermes_home() / "profiles" / name
     if pdir.is_dir():
@@ -224,6 +232,7 @@ def _profile(name: str, description: str, out: list[str]) -> tuple[Path, bool]:
     if not hb:
         raise ConnectError(f"Hermes is not installed (no `hermes` command) and there is no profile {name}. "
                            "Install Hermes first: https://hermes-agent.nousresearch.com/")
+    _progress(f"creating the Hermes profile {name} (a new Hermes can take a minute) ...")
     r = subprocess.run([hb, "profile", "create", name, "--description", description], capture_output=True, text=True)
     if r.returncode or not pdir.is_dir():
         raise ConnectError(f"hermes profile create {name} failed: {(r.stderr or r.stdout).strip()[:300]}")
@@ -240,6 +249,73 @@ def _copy_plugin(src: Path, pdir: Path, name: str, out: list[str]) -> None:
         return
     shutil.copytree(src / name, dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
     out.append(f"plugin {name}: installed")
+
+
+# A throwaway plugin that `hermes plugins doctor` runs in Hermes's own Python: it loads the installed plugins as the
+# gateway does, has the guard read its settings (it does that only at the first tool call), and writes what failed.
+_CHECK_PLUGIN = """import importlib.util, json, os
+PDIR, NAMES, RESULT = {args}
+
+
+def register(ctx):
+    bad = []
+    for n in NAMES:
+        try:
+            spec = importlib.util.spec_from_file_location("navcheck_" + n.replace("-", "_"),
+                                                          os.path.join(PDIR, "plugins", n, "__init__.py"))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            mod.register(ctx)
+        except Exception as e:
+            bad.append(f"{{n}} cannot load ({{type(e).__name__}}: {{e}})")
+            continue
+        if n != "navigator-guard":
+            continue
+        try:
+            with open(os.path.join(PDIR, "navigator-guard.json")) as f:
+                mod.Policy(json.load(f))
+        except Exception as e:
+            bad.append(f"{{n}} cannot read NAVIGATOR's settings and will block every tool ({{type(e).__name__}}: {{e}})")
+    with open(RESULT, "w") as f:
+        json.dump(bad, f)
+"""
+
+
+def _check_plugins(profile: str, pdir: Path, names, out: list[str]) -> bool:
+    """Load the plugins with Hermes's own Python and say what cannot load. False = a plugin has a problem;
+    a check that could not run is reported and counts as no known problem."""
+    hb = _hermes_bin()
+    if not hb:
+        out.append(f"{profile}: plugins not checked (no `hermes` command found)")
+        return True
+    _progress(f"checking that Hermes can load the plugins of {profile} ...")
+    with tempfile.TemporaryDirectory(prefix="navigator-check-") as tmp:
+        d = Path(tmp) / "navigator-connect-check"
+        d.mkdir()
+        res = Path(tmp) / "result.json"
+        (d / "plugin.yaml").write_text("name: navigator-connect-check\nversion: 1.0.0\n"
+                                       "description: loads NAVIGATOR's plugins once\nauthor: NAVIGATOR\n")
+        (d / "__init__.py").write_text(_CHECK_PLUGIN.format(args=repr((str(pdir), list(names), str(res)))))
+        why = ""
+        try:
+            r = subprocess.run([hb, "-p", profile, "plugins", "doctor", str(d)], capture_output=True, text=True,
+                               timeout=300)
+            why = next((ln.strip() for ln in r.stdout.splitlines() if "ERROR" in ln),
+                       f"`hermes plugins doctor` gave no result, exit code {r.returncode}")
+        except (OSError, subprocess.TimeoutExpired) as e:
+            why = type(e).__name__
+        try:
+            bad = json.loads(res.read_text())
+        except (OSError, ValueError):
+            out.append(f"{profile}: plugins not checked ({why[:200]}). See what loads: hermes -p {profile} plugins list")
+            return True
+    if bad:
+        out += [f"PROBLEM: {profile}: {' '.join(b.split())}" for b in bad]
+        out.append("fix that before you restart the gateway or use the bot (without the guard nothing keeps private "
+                   "data in), then run this command again")
+        return False
+    out.append(f"{profile}: Hermes loads the plugins ({', '.join(names)})")
+    return True
 
 
 def _place_soul(src: Path, pdir: Path, created: bool, out: list[str]) -> None:
@@ -321,6 +397,9 @@ def hermes(profile: str = "navigator", approvals: str | None = None, no_restart:
             if "push-approve" not in ((d.get("plugins") or {}).get("enabled") or []):
                 raise ConnectError("approval profile config.yaml edit did not come out right; nothing was written")
         out.append(f"{approvals}: " + _save_config(acfg, atext, acheck))
+    ok = _check_plugins(profile, pdir, CHAT_PLUGINS, out)
+    if approvals:
+        ok = _check_plugins(approvals, adir, ["push-approve"], out) and ok
     mode_now = str(((((yaml.safe_load(text) or {}).get("mcp_servers") or {}).get(SERVER) or {})
                      .get("env") or {}).get("NAVIGATOR_CHAT_IDENTITY"))
     out.append(f"chat identity: {mode_now}" + {
@@ -328,7 +407,7 @@ def hermes(profile: str = "navigator", approvals: str | None = None, no_restart:
         "log": " (the bot notes who asks; link them: navigator-setup user seen / user chat, then "
                "--chat-identity enforce)",
         "enforce": " (each chat user runs as their linked NAVIGATOR user; others are refused)"}.get(mode_now, ""))
-    _restart(out, no_restart)
+    _restart(out, no_restart or not ok)
     out += ["", "Next, by hand (tokens never go through a script or a chat):",
             f"  hermes -p {profile} model                       pick the chat bot's model",
             f"  ~/.hermes/profiles/{profile}/.env                 its Slack or Telegram tokens",

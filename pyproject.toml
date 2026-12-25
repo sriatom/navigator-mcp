@@ -1,6 +1,6 @@
 [project]
 name = "navigator-mcp"
-version = "0.4.1"
+version = "0.4.2"
 license = {text = "Apache-2.0"}
 description = "NAVIGATOR: MCP servers for network engineers: inventory and credentials (ATLAS), device reads and approved changes (RUDDER), projects, roles and QC (NAVIGATOR)"
 readme = "README.md"
@@ -26,7 +26,7 @@ Source = "https://github.com/sriatom/navigator-mcp"
 Issues = "https://github.com/sriatom/navigator-mcp/issues"
 
 [project.optional-dependencies]
-test = ["pytest>=8", "pytest-asyncio>=0.23"]
+test = ["pytest>=8", "pytest-asyncio>=0.23", "ruamel.yaml>=0.18"]   # ruamel: the Hermes guard's other parser
 catalog = ["netmiko>=4.4"]        # only to regenerate PLATFORMS.yml
 batfish = ["pybatfish>=2025.1"]   # change validation with a Batfish service (VALIDATION.MODE batfish | netclaw)
 
